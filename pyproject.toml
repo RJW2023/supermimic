@@ -11,13 +11,18 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 requires-python = ">=3.13,<3.14"
 dependencies = [
-    "mjlab",
+    "joblib>=1.5",
+    "mjlab[cu130]",
     "ruff>=0.14.10",
     "viser>=1.0.24",
 ]
 
 [tool.uv.sources]
 mjlab = { path = "../mjlab_research", editable = true }
+
+[tool.uv]
+# mjviser 0.0.17 installs MuJoCo 4 plugins alongside mjlab's MuJoCo 3.16.
+constraint-dependencies = ["mjviser==0.0.16"]
 
 [tool.ruff]
 src = ["src"]

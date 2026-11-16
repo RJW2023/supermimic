@@ -29,6 +29,7 @@ from supermimic.representations import StateRepresentation, create_representatio
 from supermimic.runners.exporter import export_actor_as_onnx
 from supermimic.runners.reset_sampling import ReturnSampler, ReturnSamplerCfg
 from supermimic.sim_context import SimContext
+from supermimic.tasks.smpl import load_smpl_frames, make_smpl_task
 from supermimic.tasks.task_spec import (
   TasksCfg,
   build_actor_obs_td,
@@ -80,7 +81,7 @@ class SuperMimicRunnerCfg(BaseRunnerCfg):
   tasks: TasksCfg = field(default_factory=TasksCfg)
   """Per-task hyperparameters."""
   slot_mix: dict[str, float] = field(
-    default_factory=lambda: {"motion": 1.0, "velocity": 0.0}
+    default_factory=lambda: {"motion": 1.0, "velocity": 0.0, "smpl": 0.0}
   )
   """Fractional slot allocation per task. Must sum to 1.0."""
   policy: BpttCfg | ActorCriticCfg = field(default_factory=ActorCriticCfg)
@@ -177,7 +178,10 @@ def build_world_model(cfg: BaseRunnerCfg, env, device: str) -> WorldModel:
 
 
 def build_actor(
-  cfg: SuperMimicRunnerCfg, wm: WorldModel, device: str
+  cfg: SuperMimicRunnerCfg,
+  wm: WorldModel,
+  device: str,
+  smpl_frames: torch.Tensor | None = None,
 ) -> MultiEncoderAE:
   """Actor sized by ``cfg``; the resolved task specs live on ``actor.task_specs``."""
   representation = wm.representation
@@ -186,11 +190,17 @@ def build_actor(
     if cfg.actor_obs == "rep_state"
     else representation.proprio_obs_dim(wm.num_actions)
   )
+  task_specs = resolve_task_specs(cfg.tasks, representation, wm.num_goals, device)
+  slot_mix = dict(cfg.slot_mix)
+  if slot_mix.get("smpl", 0.0) != 0.0:
+    task_specs.append(make_smpl_task(smpl_frames))
+  else:
+    slot_mix.pop("smpl", None)
   return MultiEncoderAE(
     obs_dim=obs_dim,
     action_dim=wm.num_actions,
-    task_specs=resolve_task_specs(cfg.tasks, representation, wm.num_goals, device),
-    slot_mix=cfg.slot_mix,
+    task_specs=task_specs,
+    slot_mix=slot_mix,
     latent_dim=cfg.latent_dim,
     hidden_dims=cfg.actor_hidden_dims,
     latent_bc_weight=cfg.latent_bc_weight,
@@ -504,7 +514,25 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
   """
 
   def _init_policy(self) -> None:
-    actor = build_actor(self.cfg, self._wm, self.device)
+    smpl_frames = None
+    if self.cfg.slot_mix.get("smpl", 0.0) > 0.0:
+      if self.cfg.slot_mix.get("motion", 0.0) <= 0.0:
+        raise ValueError("SMPL training requires a positive motion slot fraction")
+      smpl_frames = load_smpl_frames(
+        self.motion_cmd.cfg.motion_file, self.motion, self.device
+      )
+    actor = build_actor(self.cfg, self._wm, self.device, smpl_frames)
+    if smpl_frames is not None:
+      for size in (self.env.num_envs, self.cfg.policy.batch_size):
+        slots = dict(
+          zip(
+            (ts.name for ts in actor.task_specs), actor.slot_ranges(size), strict=True
+          )
+        )
+        if any(slots[name][0] == slots[name][1] for name in ("motion", "smpl")):
+          raise ValueError(
+            f"Batch size {size} must allocate at least one motion and one SMPL slot"
+          )
     self._active_task_specs = [
       ts for ts in actor.task_specs if self.cfg.slot_mix.get(ts.name, 0.0) > 0.0
     ]

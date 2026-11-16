@@ -42,6 +42,69 @@ uv run src/supermimic/scripts/play.py \
   <TASK_ID> --wandb-path <RUN_PATH>
 ```
 
+## BONES-SEED and SMPL training
+
+Use Python 3.13 and `mjlab_research` at `dd51a9fcc98791a2f0b018b3c7f71a3eefd5ecdd`.
+The Linux lock resolves PyTorch for CUDA 13.0. On CCI, the repository, uv, and
+Python environment are under `/mnt/afs/supermimic_ws`.
+
+```bash
+ws=/mnt/afs/supermimic_ws
+export PATH="$ws/bin:$PATH"
+export UV_PYTHON_INSTALL_DIR="$ws/env/python"
+export UV_CACHE_DIR="$ws/env/uv-cache"
+cd "$ws/supermimic"
+uv sync --locked
+uv run --no-sync pytest -q
+```
+
+The preparation command accepts the official G1 tarball or extracted CSV
+directory and the concatenated SONIC SMPL tar or a directory of its PKLs. It pairs exact clip IDs, including
+the mirror suffix, checks the duration at the source frame rates and packs both
+references on a common 50 Hz grid. Its `manifest.csv` records the name and
+feasibility verdicts, missing SMPL clips, duration mismatches and packed frame
+counts. The SONIC public training sample also works by passing
+`sample_data/robot_filtered` and `sample_data/smpl_filtered`.
+[BONES-SEED G1 source](https://huggingface.co/datasets/bones-studio/seed) ·
+[NVIDIA SMPL release](https://huggingface.co/nvidia/GEAR-SONIC/tree/main/bones_seed_smpl) ·
+[NVIDIA sample](https://huggingface.co/nvidia/GEAR-SONIC/tree/main/sample_data)
+
+The name pass uses SONIC's public keywords plus the paper's terrain examples.
+The feasibility pass uses the Appendix E link-height thresholds and exact
+MuJoCo foot-to-plane distances. The standing and stillness gates use the
+community reproduction's published values. The paper reports aggregate counts
+and example keywords, so record the manifest used for each run.
+[SuperMimic Appendix E](https://arxiv.org/pdf/2610.28480#page=17) ·
+[SONIC name filter](https://github.com/NVlabs/GR00T-WholeBodyControl/blob/1e1ec4f/gear_sonic/data_process/filter_and_copy_bones_data.py) ·
+[Reproduction filter](https://github.com/NJU-R-L-Group-Embodied-Lab/SuperMimic-Repro-Sim2Real/blob/f8f60d7/scripts/data/filter_bones_seed.py)
+
+```bash
+ws=/mnt/afs/supermimic_ws
+data=/mnt/aoss/supermimic/datasets
+python="$ws/supermimic/.venv/bin/python"
+"$python" -m supermimic.scripts.prepare_bones_seed \
+  --g1 "$data/bones-seed/g1.tar.gz" \
+  --smpl "$data/gear-sonic/bones_seed_smpl.tar" \
+  --output "$data/bones-seed-paired"
+```
+
+SMPL slots encode ten consecutive frames of pelvis-local joints and
+robot-heading-relative root orientation. Both modalities train through the
+same decoder and world model. The latent loss aligns SMPL to the G1 motion
+encoder on paired state and frame indices. Training requires both a positive
+motion slot fraction and a positive SMPL slot fraction to enable this branch.
+Each device holds the reference library and the packed SMPL table uses float16.
+[SONIC v1.1 encoder inputs](https://github.com/NVlabs/GR00T-WholeBodyControl/blob/1e1ec4f/gear_sonic/config/exp/manager/universal_token/all_modes/sonic_v1_1.yaml)
+
+```bash
+cd /mnt/aoss/supermimic/checkpoints
+WANDB_MODE=offline "$python" -m supermimic.scripts.train SuperMimic-GenCoord-G1 \
+  --motion-file "$data/bones-seed-paired" \
+  --runner.run-name bones-smpl \
+  --runner.slot-mix.motion 0.5 --runner.slot-mix.smpl 0.5 \
+  --runner.actor-obs proprio --runner.history-length 10
+```
+
 ## Acknowledgements
 
 SuperMimic contains code inspired by these projects:

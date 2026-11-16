@@ -171,7 +171,7 @@ def _assemble_goal(
 
 
 def goal_window_indices(
-  motion: MotionLoader, motion_times: torch.Tensor
+  motion: MotionLoader, motion_times: torch.Tensor, *, stride: int = GOAL_FRAME_STRIDE
 ) -> torch.Tensor:
   """Clamped windowed frame indices ``[t, t+stride, ..., t+(N-1)*stride]``, ``(E, N)``.
 
@@ -183,9 +183,7 @@ def goal_window_indices(
   # Past-the-end guard: searchsorted returns numel() at the final frame.
   clip = clip.clamp(max=motion.motion_ends.numel() - 1)
   last_valid = motion.motion_ends[clip] - 1
-  offsets = (
-    torch.arange(NUM_GOAL_FRAMES, device=motion_times.device) * GOAL_FRAME_STRIDE
-  )
+  offsets = torch.arange(NUM_GOAL_FRAMES, device=motion_times.device) * stride
   return torch.minimum(motion_times[:, None] + offsets, last_valid[:, None])
 
 
