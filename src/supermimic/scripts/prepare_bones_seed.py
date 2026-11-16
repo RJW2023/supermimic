@@ -234,6 +234,7 @@ class SmplSource:
   member: str = ""
   offset: int = 0
   size: int = 0
+  archive_cache: Path | None = None
 
   def __str__(self) -> str:
     return f"{self.path}/{self.member}" if self.member else str(self.path)
@@ -241,7 +242,7 @@ class SmplSource:
   def load(self):
     if not self.member:
       return joblib.load(self.path)
-    reader = _open_smpl_tar(self.path)
+    reader = _open_smpl_tar(self.archive_cache or self.path)
     reader.seek(self.offset)
     return joblib.load(io.BytesIO(reader.read(self.size)))
 
@@ -336,27 +337,35 @@ def prepare_clip(item):
   return "", "packed", n, motion, ""
 
 
-def smpl_sources(source: Path) -> Iterator[tuple[str, SmplSource]]:
+def smpl_sources(
+  source: Path, archive_cache: Path | None
+) -> Iterator[tuple[str, SmplSource]]:
   if source.is_dir():
     for path in source.rglob("*.pkl"):
       yield path.stem, SmplSource(path)
   else:
     # Seek-heavy tar scans cause small reads on object storage. Scan headers
     # sequentially and retain the offsets for workers to read paired payloads.
-    with tarfile.open(source, "r|", bufsize=8 * 2**20, stream=True) as archive:
+    with tarfile.open(
+      archive_cache or source, "r|", bufsize=8 * 2**20, stream=True
+    ) as archive:
       for member in archive:
         if member.isfile() and member.name.endswith(".pkl"):
           yield (
             Path(member.name).stem,
-            SmplSource(source, member.name, member.offset_data, member.size),
+            SmplSource(
+              source, member.name, member.offset_data, member.size, archive_cache
+            ),
           )
 
 
-def index_smpl(source: Path | None) -> dict[str, SmplSource]:
+def index_smpl(
+  source: Path | None, archive_cache: Path | None
+) -> dict[str, SmplSource]:
   if source is None:
     return {}
   index = {}
-  for name, entry in smpl_sources(source):
+  for name, entry in smpl_sources(source, archive_cache):
     if name in index:
       raise ValueError(f"Duplicate SMPL clip ID: {name}")
     index[name] = entry
@@ -374,9 +383,21 @@ def npy_header(dtype: np.dtype, rows: int, width: int) -> bytes:
 
 
 def prepare(
-  g1: Path, smpl_source: Path | None, output: Path, csv_fps: float, workers: int
+  g1: Path,
+  smpl_source: Path | None,
+  output: Path,
+  csv_fps: float,
+  workers: int,
+  *,
+  smpl_archive_cache: Path | None = None,
 ) -> None:
-  smpl = index_smpl(smpl_source)
+  if smpl_archive_cache is not None and (
+    smpl_source is None
+    or not smpl_source.is_file()
+    or smpl_archive_cache.stat().st_size != smpl_source.stat().st_size
+  ):
+    raise ValueError("The SMPL archive cache must be a verified copy of --smpl")
+  smpl = index_smpl(smpl_source, smpl_archive_cache)
   if smpl_source is not None:
     print(f"Indexed {len(smpl)} SMPL clips from {smpl_source}", flush=True)
   output.mkdir(parents=True, exist_ok=False)
@@ -491,12 +512,24 @@ def main() -> None:
   parser.add_argument(
     "--output", type=Path, required=True, help="New packed motion directory"
   )
+  parser.add_argument(
+    "--smpl-archive-cache",
+    type=Path,
+    help="Verified local copy of the SMPL tar for fast random access",
+  )
   parser.add_argument("--csv-fps", type=float, default=120.0)
   parser.add_argument("--workers", type=int, default=8)
   args = parser.parse_args()
   if not np.isfinite(args.csv_fps) or args.csv_fps <= 0 or args.workers < 1:
     parser.error("--csv-fps and --workers must be positive")
-  prepare(args.g1, args.smpl, args.output, args.csv_fps, args.workers)
+  prepare(
+    args.g1,
+    args.smpl,
+    args.output,
+    args.csv_fps,
+    args.workers,
+    smpl_archive_cache=args.smpl_archive_cache,
+  )
 
 
 if __name__ == "__main__":

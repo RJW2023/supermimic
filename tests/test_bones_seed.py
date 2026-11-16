@@ -70,12 +70,18 @@ def test_missing_smpl_keeps_pairing_required_in_later_batches(tmp_path):
   with tarfile.open(smpl_archive, "w") as tar:
     tar.addfile(member, stream)
 
+  cached = tmp_path / "cached_smpl.tar"
+  cached.write_bytes(smpl_archive.read_bytes())
   packed = tmp_path / "packed"
-  prepare(archive, smpl_archive, packed, csv_fps=120, workers=1)
+  prepare(
+    archive, smpl_archive, packed, csv_fps=120, workers=1, smpl_archive_cache=cached
+  )
   with (packed / "manifest.csv").open() as file:
-    status = {r["clip_id"]: r["status"] for r in csv.DictReader(file)}
+    rows = list(csv.DictReader(file))
+    status = {r["clip_id"]: r["status"] for r in rows}
   assert status == {f"walk_{i}": "missing_smpl" for i in range(4)} | {
     "walk_4": "packed"
   }
   assert np.load(packed / "motion_ends.npy").tolist() == [FPS]
   assert np.load(packed / "smpl_frames.npy").shape == (FPS, 76)
+  assert rows[-1]["smpl_source"].startswith(str(smpl_archive))

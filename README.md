@@ -65,6 +65,8 @@ references on a common 50 Hz grid. Its `manifest.csv` records the name and
 feasibility verdicts, missing SMPL clips, duration mismatches and packed frame
 counts. The SONIC public training sample also works by passing
 `sample_data/robot_filtered` and `sample_data/smpl_filtered`.
+Pass a byte-identical local copy of the SMPL tar with `--smpl-archive-cache` to
+speed up random reads. The manifest retains the source path from `--smpl`.
 [BONES-SEED G1 source](https://huggingface.co/datasets/bones-studio/seed) ·
 [NVIDIA SMPL release](https://huggingface.co/nvidia/GEAR-SONIC/tree/main/bones_seed_smpl) ·
 [NVIDIA sample](https://huggingface.co/nvidia/GEAR-SONIC/tree/main/sample_data)
