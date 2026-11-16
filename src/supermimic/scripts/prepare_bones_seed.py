@@ -85,7 +85,7 @@ def motion_sources(source: Path) -> Iterator[tuple[str, bytes]]:
     for path in paths:
       yield path.relative_to(source).as_posix(), path.read_bytes()
   else:
-    with tarfile.open(source, "r|*", stream=True) as archive:
+    with tarfile.open(source, "r|*", bufsize=4 * 2**20, stream=True) as archive:
       for member in archive:
         if member.isfile() and member.name.lower().endswith(".csv"):
           file = archive.extractfile(member)
@@ -341,7 +341,9 @@ def smpl_sources(source: Path) -> Iterator[tuple[str, SmplSource]]:
     for path in source.rglob("*.pkl"):
       yield path.stem, SmplSource(path)
   else:
-    with tarfile.open(source, "r:", stream=True) as archive:
+    # Seek-heavy tar scans cause small reads on object storage. Scan headers
+    # sequentially and retain the offsets for workers to read paired payloads.
+    with tarfile.open(source, "r|", bufsize=8 * 2**20, stream=True) as archive:
       for member in archive:
         if member.isfile() and member.name.endswith(".pkl"):
           yield (
@@ -375,6 +377,8 @@ def prepare(
   g1: Path, smpl_source: Path | None, output: Path, csv_fps: float, workers: int
 ) -> None:
   smpl = index_smpl(smpl_source)
+  if smpl_source is not None:
+    print(f"Indexed {len(smpl)} SMPL clips from {smpl_source}", flush=True)
   output.mkdir(parents=True, exist_ok=False)
   names = []
   ends = []
