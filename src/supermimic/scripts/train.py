@@ -35,7 +35,7 @@ class TrainConfig:
     env_cfg = load_env_cfg(task_id, play=False)
     return TrainConfig(
       env=env_cfg,
-      runner=SuperMimicRunnerCfg(),
+      runner=SuperMimicRunnerCfg(actor_obs="proprio", history_length=10),
     )
 
 
