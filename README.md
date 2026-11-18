@@ -90,21 +90,21 @@ python="$ws/supermimic/.venv/bin/python"
   --output "$data/bones-seed-paired"
 ```
 
-SMPL slots encode ten consecutive frames of pelvis-local joints and
-robot-heading-relative root orientation. Both modalities train through the
-same decoder and world model. The latent loss aligns SMPL to the G1 motion
-encoder on paired state and frame indices. Training requires both a positive
-motion slot fraction and a positive SMPL slot fraction to enable this branch.
-Each device holds the reference library and the packed SMPL table uses float16.
+By default all slots use the SMPL encoder. It encodes ten consecutive frames
+of pelvis-local joints and robot-heading-relative root orientation. The action
+decoder uses ten proprioceptive frames and trains with the SMPL encoder by
+tracking the paired G1 reference. The world model and critic also train.
+
+Set both `--runner.slot-mix.motion 0.5` and `--runner.slot-mix.smpl 0.5` for
+joint encoder training with latent alignment. Each device holds its reference
+library, with the packed SMPL table stored in float16.
 [SONIC v1.1 encoder inputs](https://github.com/NVlabs/GR00T-WholeBodyControl/blob/1e1ec4f/gear_sonic/config/exp/manager/universal_token/all_modes/sonic_v1_1.yaml)
 
 ```bash
 cd /mnt/aoss/supermimic/checkpoints
 WANDB_MODE=offline "$python" -m supermimic.scripts.train SuperMimic-GenCoord-G1 \
   --motion-file "$data/bones-seed-paired" \
-  --runner.run-name bones-smpl \
-  --runner.slot-mix.motion 0.5 --runner.slot-mix.smpl 0.5 \
-  --runner.actor-obs proprio --runner.history-length 10
+  --runner.run-name bones-smpl-only
 ```
 
 ## Acknowledgements

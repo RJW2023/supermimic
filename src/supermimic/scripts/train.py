@@ -35,7 +35,11 @@ class TrainConfig:
     env_cfg = load_env_cfg(task_id, play=False)
     return TrainConfig(
       env=env_cfg,
-      runner=SuperMimicRunnerCfg(),
+      runner=SuperMimicRunnerCfg(
+        actor_obs="proprio",
+        history_length=10,
+        slot_mix={"motion": 0.0, "velocity": 0.0, "smpl": 1.0},
+      ),
     )
 
 
@@ -68,6 +72,10 @@ def main() -> None:
       args.env.commands["motion"].motion_file = os.path.expanduser(args.motion_file)
     args.registry_name = None  # avoid linking a stale registry artifact for lineage
     print(f"[INFO] Using local motion file: {args.motion_file}")
+  elif args.runner.slot_mix.get("smpl", 0.0) > 0.0:
+    raise ValueError(
+      "SMPL training requires --motion-file pointing to a paired dataset"
+    )
   else:
     motion_file = download_registry_motions(args.registry_name)
     if motion_file is not None:

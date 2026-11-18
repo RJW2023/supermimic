@@ -4,6 +4,9 @@ import numpy as np
 import pytest
 import torch
 
+from supermimic.representations import GenCoordRepresentation
+from supermimic.runners.supermimic_runner import build_actor
+from supermimic.scripts.train import TrainConfig
 from supermimic.tasks.smpl import (
   SMPL_FRAME_DIM,
   SMPL_FRAMES_FILE,
@@ -11,6 +14,7 @@ from supermimic.tasks.smpl import (
   load_smpl_frames,
   make_smpl_task,
 )
+from supermimic.tasks.task_spec import build_actor_obs_td
 
 
 def test_smpl_window_clamps_to_its_clip_and_uses_robot_heading():
@@ -35,3 +39,25 @@ def test_smpl_table_rejects_a_different_frame_count(tmp_path):
   np.save(tmp_path / SMPL_FRAMES_FILE, np.zeros((5, SMPL_FRAME_DIM), dtype=np.float16))
   with pytest.raises(ValueError, match="shape"):
     load_smpl_frames(str(tmp_path), SimpleNamespace(time_step_total=6), "cpu")
+
+
+def test_smpl_training_default_builds_one_encoder_and_trains_decoder():
+  cfg = TrainConfig.from_task("SuperMimic-GenCoord-G1").runner
+  cfg.actor_hidden_dims = (16,)
+  wm = SimpleNamespace(
+    representation=GenCoordRepresentation(29, torch.zeros(29)),
+    num_goals=670,
+    num_actions=29,
+  )
+  actor = build_actor(cfg, wm, "cpu").train()
+  assert list(actor.encoders) == ["smpl"]
+  assert actor.slot_ranges(2) == [(0, 2)]
+  assert actor.decoder[0].in_features == 962
+
+  obs = build_actor_obs_td({"smpl": torch.zeros(2, 780)}, torch.zeros(2, 10, 93))
+  actions = actor(obs)
+  assert actions.shape == (2, 29)
+  assert not actor.auxiliary_loss().any()
+  actions.square().mean().backward()
+  assert actor.encoders["smpl"][0].weight.grad is not None
+  assert actor.decoder[0].weight.grad is not None

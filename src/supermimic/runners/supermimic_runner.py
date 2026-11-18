@@ -193,7 +193,13 @@ def build_actor(
   task_specs = resolve_task_specs(cfg.tasks, representation, wm.num_goals, device)
   slot_mix = dict(cfg.slot_mix)
   if slot_mix.get("smpl", 0.0) != 0.0:
-    task_specs.append(make_smpl_task(smpl_frames))
+    smpl_task = make_smpl_task(smpl_frames)
+    if all(slot_mix.get(spec.name, 0.0) == 0.0 for spec in task_specs):
+      for spec in task_specs:
+        slot_mix.pop(spec.name, None)
+      task_specs = [smpl_task]
+    else:
+      task_specs.append(smpl_task)
   else:
     slot_mix.pop("smpl", None)
   return MultiEncoderAE(
@@ -203,7 +209,7 @@ def build_actor(
     slot_mix=slot_mix,
     latent_dim=cfg.latent_dim,
     hidden_dims=cfg.actor_hidden_dims,
-    latent_bc_weight=cfg.latent_bc_weight,
+    latent_bc_weight=cfg.latent_bc_weight if len(task_specs) > 1 else 0.0,
     history_length=cfg.history_length,
   ).to(device)
 
@@ -516,23 +522,24 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
   def _init_policy(self) -> None:
     smpl_frames = None
     if self.cfg.slot_mix.get("smpl", 0.0) > 0.0:
-      if self.cfg.slot_mix.get("motion", 0.0) <= 0.0:
-        raise ValueError("SMPL training requires a positive motion slot fraction")
+      if (
+        self.cfg.slot_mix.get("velocity", 0.0) > 0.0
+        and self.cfg.slot_mix.get("motion", 0.0) <= 0.0
+      ):
+        raise ValueError(
+          "Mixing SMPL and velocity requires a positive motion slot fraction"
+        )
       smpl_frames = load_smpl_frames(
         self.motion_cmd.cfg.motion_file, self.motion, self.device
       )
     actor = build_actor(self.cfg, self._wm, self.device, smpl_frames)
     if smpl_frames is not None:
       for size in (self.env.num_envs, self.cfg.policy.batch_size):
-        slots = dict(
-          zip(
-            (ts.name for ts in actor.task_specs), actor.slot_ranges(size), strict=True
-          )
-        )
-        if any(slots[name][0] == slots[name][1] for name in ("motion", "smpl")):
-          raise ValueError(
-            f"Batch size {size} must allocate at least one motion and one SMPL slot"
-          )
+        for spec, (lo, hi) in zip(
+          actor.task_specs, actor.slot_ranges(size), strict=True
+        ):
+          if lo == hi and self.cfg.slot_mix.get(spec.name, 0.0) > 0.0:
+            raise ValueError(f"Batch size {size} leaves no slots for {spec.name}")
     self._active_task_specs = [
       ts for ts in actor.task_specs if self.cfg.slot_mix.get(ts.name, 0.0) > 0.0
     ]
