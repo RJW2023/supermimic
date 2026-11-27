@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
@@ -459,7 +460,8 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
   def _create_log_dir(self, *extra_parts: str) -> Path:
     """Create and return a timestamped log directory."""
     timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
-    log_dir = Path("logs", self.task_id, *extra_parts, timestamp)
+    root = Path(os.environ.get("SUPERMIMIC_LOG_ROOT", "logs"))
+    log_dir = root.joinpath(self.task_id, *extra_parts, timestamp)
     log_dir.mkdir(parents=True, exist_ok=True)
     print(f"[INFO] Logging to {log_dir}")
     return log_dir
