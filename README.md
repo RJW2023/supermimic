@@ -35,6 +35,16 @@ CUDA_VISIBLE_DEVICES=<GPU_ID> uv run src/supermimic/scripts/train.py \
   <TASK_ID> --runner.run_name <description>
 ```
 
+Train one policy on two GPUs in the same node. Set `--num-envs`,
+`--runner.wm.batch-size` and `--runner.policy.batch-size` to the global totals.
+Each worker uses half of each total. Rank 0 writes the checkpoint and metrics.
+
+```bash
+CUDA_VISIBLE_DEVICES=0,1 uv run python -m torch.distributed.run --standalone --nproc-per-node=2 \
+  src/supermimic/scripts/train.py SuperMimic-GenCoord-G1 \
+  --motion-file /path/to/paired-motions --runner.run-name smpl-2gpu
+```
+
 Play back a trained model:
 
 ```bash

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-import statistics
 import time
 from collections import deque
+from operator import itemgetter
 
 import torch
+import torch.distributed as dist
 import wandb
+
+from supermimic.distributed import is_primary, world_size
 
 
 class Logger:
@@ -29,8 +32,8 @@ class Logger:
 
     # Create buffers
     self.ep_extras = []
-    self.rewbuffer = deque(maxlen=100)
-    self.lenbuffer = deque(maxlen=100)
+    self._recent_episodes: deque[tuple[int, float, float]] = deque(maxlen=100)
+    self._collection_step = 0
     self.cur_reward_sum = torch.zeros(
       self.num_envs, dtype=torch.float, device=self.device
     )
@@ -56,16 +59,20 @@ class Logger:
     flush_mask = terminated | (self.cur_episode_length >= self.max_episode_length)
     new_ids = flush_mask.nonzero(as_tuple=False)
     if len(new_ids) > 0:
-      self.rewbuffer.extend(self.cur_reward_sum[new_ids][:, 0].cpu().numpy().tolist())
-      self.lenbuffer.extend(
-        self.cur_episode_length[new_ids][:, 0].cpu().numpy().tolist()
+      ids = new_ids.flatten()[-100:]
+      finished = torch.stack(
+        (self.cur_reward_sum[ids], self.cur_episode_length[ids]), dim=1
+      )
+      self._recent_episodes.extend(
+        (self._collection_step, r, n) for r, n in finished.tolist()
       )
       self.cur_reward_sum[new_ids] = 0
       self.cur_episode_length[new_ids] = 0
+    self._collection_step += 1
 
-  def _episode_extras(self) -> dict[str, float]:
-    """Mean of each episode extra over the episodes since the last log."""
-    means = {}
+  def _episode_extras(self) -> dict[str, tuple[float, int]]:
+    """Sum and count of each extra since the last log, for pooling across workers."""
+    totals = {}
     all_keys = dict.fromkeys(k for extra in self.ep_extras for k in extra)
     for key in all_keys:
       infotensor = torch.tensor([], device=self.device)
@@ -83,8 +90,8 @@ class Logger:
         infotensor = torch.cat((infotensor, val))
 
       if len(infotensor) > 0:
-        means[key] = torch.mean(infotensor).item()
-    return means
+        totals[key] = (infotensor.sum().item(), infotensor.numel())
+    return totals
 
   def _build_console_log(
     self,
@@ -96,6 +103,7 @@ class Logger:
     policy_learn_time: float,
     losses: dict[str, float],
     extras: dict[str, float],
+    episode: dict[str, float],
     iteration_time: float,
     width: int,
     pad: int,
@@ -119,13 +127,9 @@ class Logger:
     for key, value in losses.items():
       log_string += f"""{f"{key}:":>{pad}} {value:.4f}\n"""
 
-    if len(self.rewbuffer) > 0:
-      log_string += (
-        f"""{"Mean reward:":>{pad}} {statistics.mean(self.rewbuffer):.2f}\n"""
-      )
-      log_string += (
-        f"""{"Mean episode length:":>{pad}} {statistics.mean(self.lenbuffer):.2f}\n"""
-      )
+    if episode:
+      log_string += f"""{"Mean reward:":>{pad}} {episode["Train/mean_reward"]:.2f}\n"""
+      log_string += f"""{"Mean episode length:":>{pad}} {episode["Train/mean_episode_length"]:.2f}\n"""
 
     for key, value in extras.items():
       label = f"{key}:" if "/" in key else f"Episode {key}:"
@@ -155,27 +159,59 @@ class Logger:
     width: int = 80,
     pad: int = 40,
   ) -> None:
-    iteration_time = collect_time + wm_learn_time + policy_learn_time
-    self.tot_timesteps += num_collected_steps
-    self.tot_time += iteration_time
-    fps = int(num_collected_steps / (iteration_time + 1e-6))
-
-    extras = self._episode_extras()
     # Device stats reach the host in one transfer.
     on_device = [k for k, v in loss_dict.items() if isinstance(v, torch.Tensor)]
     values = (
       torch.stack([loss_dict[k] for k in on_device]).tolist() if on_device else []
     )
     losses = {**loss_dict, **dict(zip(on_device, values, strict=True))}
+    metrics = self._episode_extras()
+    self.ep_extras.clear()
+    for key, value in losses.items():
+      metrics[key] = (value, 1)
+    timing = (collect_time, wm_learn_time, policy_learn_time)
+    payload = (metrics, num_collected_steps, timing, list(self._recent_episodes))
+    if world_size() > 1:
+      workers = [None] * world_size() if is_primary() else None
+      dist.gather_object(payload, workers, dst=0)
+      if workers is None:
+        return
+    else:
+      workers = [payload]
+
+    totals = {}
+    for worker_metrics, _, _, _ in workers:
+      for key, (value, count) in worker_metrics.items():
+        old_value, old_count = totals.get(key, (0.0, 0))
+        totals[key] = (old_value + value, old_count + count)
+    means = {k: value / count for k, (value, count) in totals.items()}
+    losses = {k: means.pop(k) for k in losses}
+    extras = means
+    # Preserve the single-GPU window of 100 finished episodes globally. For
+    # simultaneous endings, gather order is rank order, then local env order.
+    recent = sorted(
+      (e for _, _, _, history in workers for e in history), key=itemgetter(0)
+    )[-100:]
+    episode = {}
+    if recent:
+      episode["Train/mean_reward"] = sum(r for _, r, _ in recent) / len(recent)
+      episode["Train/mean_episode_length"] = sum(n for _, _, n in recent) / len(recent)
+    num_collected_steps = sum(steps for _, steps, _, _ in workers)
+    # Report wall time from the slowest worker, with that worker's breakdown.
+    collect_time, wm_learn_time, policy_learn_time = max(
+      (t for _, _, t, _ in workers), key=sum
+    )
+    iteration_time = collect_time + wm_learn_time + policy_learn_time
+    self.tot_timesteps += num_collected_steps
+    self.tot_time += iteration_time
+    fps = int(num_collected_steps / (iteration_time + 1e-6))
     row = losses | {
       "Perf/total_fps": fps,
       "Perf/collection_time": collect_time,
       "Perf/wm_learning_time": wm_learn_time,
       "Perf/policy_learning_time": policy_learn_time,
     }
-    if len(self.rewbuffer) > 0:
-      row["Train/mean_reward"] = statistics.mean(self.rewbuffer)
-      row["Train/mean_episode_length"] = statistics.mean(self.lenbuffer)
+    row |= episode
     row |= {k if "/" in k else f"Episode/{k}": v for k, v in extras.items()}
     wandb.log(row, step=it)
     print(
@@ -188,9 +224,9 @@ class Logger:
         policy_learn_time,
         losses,
         extras,
+        episode,
         iteration_time,
         width,
         pad,
       )
     )
-    self.ep_extras.clear()

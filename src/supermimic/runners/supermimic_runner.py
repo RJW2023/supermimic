@@ -14,6 +14,7 @@ import wandb
 from rsl_rl.models import MLPModel
 from tensordict import TensorDict
 
+from supermimic.distributed import broadcast_module, is_primary, world_size
 from supermimic.envs.motion_tracking_env import MotionTrackingEnv
 from supermimic.envs.multi_task_world_model_env import MultiTaskWorldModelEnv
 from supermimic.learners.policy_learner import (
@@ -285,7 +286,7 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
     self._num_goals = wm.num_goals
     self._num_actions = wm.num_actions
 
-    if self.cfg.wandb_run_path is not None:
+    if self.cfg.wandb_run_path is not None and is_primary():
       load_wandb_checkpoint(self.cfg.wandb_run_path, wm, self.device)
 
     self.action_manager = self.env.unwrapped.action_manager
@@ -486,6 +487,14 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
       "runner_cfg": asdict(self.cfg),
     }
 
+    if world_size() > 1:
+      wandb_config["distributed"] = {
+        "world_size": world_size(),
+        "global_num_envs": self.env.num_envs * world_size(),
+        "global_wm_batch_size": self.cfg.wm.batch_size * world_size(),
+        "global_policy_batch_size": self.cfg.policy.batch_size * world_size(),
+      }
+
     default_name = f"{self.task_id}{name_suffix}-{log_dir.name}"
     wandb.init(
       project=self.cfg.wandb_project,
@@ -508,7 +517,8 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
     env_close_fn = getattr(self.env, "close", None)
     if env_close_fn:
       env_close_fn()
-    wandb.finish()
+    if is_primary():
+      wandb.finish()
 
 
 class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
@@ -555,6 +565,10 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
       self.cfg.critic_hidden_dims,
       output_dim=1,
     ).to(self.device)
+
+    # Each rank samples independently but begins with the same policy and world model.
+    for module in (self._dynamics, self._sim_context, actor, critic):
+      broadcast_module(module)
 
     policy_cfg = self.cfg.policy
 
@@ -686,8 +700,9 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
       self.policy_learner.actor.update_normalization(actor_td)
 
   def run(self) -> None:
-    log_dir = self._create_log_dir()
-    self._init_wandb(log_dir)
+    log_dir = self._create_log_dir() if is_primary() else None
+    if log_dir is not None:
+      self._init_wandb(log_dir)
 
     self.env.reset()
     self._seed_sim_history()
@@ -755,7 +770,7 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
         policy_learn_time = 0
         num_collected_steps = 0
 
-      if step % self.cfg.save_interval == 0:
+      if log_dir is not None and step % self.cfg.save_interval == 0:
         assert wandb.run is not None  # _init_wandb ran before the loop
         # The previous version must be logged before its files are overwritten.
         if upload is not None:

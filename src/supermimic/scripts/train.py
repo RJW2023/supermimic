@@ -6,16 +6,18 @@ import os
 from dataclasses import dataclass
 
 import mjlab.tasks  # noqa: F401
+import torch
+import torch.distributed as dist
 import tyro
 from mjlab.envs import ManagerBasedRlEnvCfg
 from mjlab.tasks.registry import list_tasks, load_env_cfg
 
 import supermimic.tasks  # noqa: F401
+from supermimic.distributed import is_primary, shard_size, training_device, world_size
 from supermimic.runners.supermimic_runner import SuperMimicRunner, SuperMimicRunnerCfg
 from supermimic.scripts.train_utils import (
   create_env,
   download_registry_motions,
-  setup_device,
 )
 
 
@@ -59,7 +61,29 @@ def main() -> None:
     config=mjlab.TYRO_FLAGS,
   )
 
-  device = setup_device(args.device)
+  with training_device(args.device) as device:
+    train(chosen_task, args, device)
+
+
+def train(chosen_task: str, args: TrainConfig, device: str) -> None:
+  if world_size() > 1:
+    args.num_envs = shard_size(args.num_envs, "num_envs")
+    args.runner.wm.batch_size = shard_size(args.runner.wm.batch_size, "wm.batch_size")
+    args.runner.policy.batch_size = shard_size(
+      args.runner.policy.batch_size, "policy.batch_size"
+    )
+    base_seed = args.env.seed
+    if base_seed is None or base_seed < 0:
+      seed = torch.randint(2**30, (), device=device)
+      dist.broadcast(seed, src=0)
+      base_seed = int(seed.item())
+    args.env.seed = (base_seed + dist.get_rank()) % 2**32
+    print(
+      f"[INFO] Rank {dist.get_rank()}/{world_size()} on {device}: "
+      f"envs={args.num_envs}, wm_batch={args.runner.wm.batch_size}, "
+      f"policy_batch={args.runner.policy.batch_size}, seed={args.env.seed}"
+    )
+
   print(f"[INFO] Loading environment: {chosen_task}")
 
   if args.motion_file:
@@ -77,7 +101,13 @@ def main() -> None:
       "SMPL training requires --motion-file pointing to a paired dataset"
     )
   else:
-    motion_file = download_registry_motions(args.registry_name)
+    motion_file = (
+      download_registry_motions(args.registry_name) if is_primary() else None
+    )
+    if world_size() > 1:
+      paths = [motion_file]
+      dist.broadcast_object_list(paths, src=0)
+      motion_file = paths[0]
     if motion_file is not None:
       args.env.commands["motion"].motion_file = motion_file
 
