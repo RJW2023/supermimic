@@ -9,6 +9,8 @@ import torch
 import torch.nn as nn
 from tensordict import TensorDict
 
+from supermimic.distributed import average_gradients, world_size
+
 
 def build_optimizers(
   modules: Sequence[nn.Module],
@@ -47,6 +49,16 @@ def _optimize_step(
   for optimizer in optimizers:
     optimizer.zero_grad(set_to_none=True)
   loss.backward()
+  if world_size() > 1:
+    # Materialize generators once so clipping sees the same parameters.
+    params = (
+      list(params)
+      if params is not None
+      else [
+        p for opt in optimizers for group in opt.param_groups for p in group["params"]
+      ]
+    )
+    average_gradients(params)
   grad_norm = None
   if params is not None and max_norm is not None:
     # Don't set error_if_nonfinite=True: it forces a per-step CPU<->GPU sync.
@@ -108,6 +120,9 @@ class CapturedUpdate:
     self._outputs: dict[str, torch.Tensor] = {}
 
   def __call__(self, inputs: TensorDict) -> dict[str, torch.Tensor]:
+    # Keep NCCL collectives outside CUDA graph capture and replay.
+    if world_size() > 1:
+      return self._fn(inputs)
     state = self._state()
     if not state[0].is_cuda:
       return self._fn(inputs)
