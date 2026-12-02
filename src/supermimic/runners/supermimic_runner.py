@@ -184,13 +184,25 @@ def build_actor(
   smpl_frames: torch.Tensor | None = None,
 ) -> MultiEncoderAE:
   """Actor sized by ``cfg``; the resolved task specs live on ``actor.task_specs``."""
-  representation = wm.representation
+  return build_actor_from_layout(
+    cfg, wm.representation, wm.num_goals, wm.num_actions, device, smpl_frames
+  )
+
+
+def build_actor_from_layout(
+  cfg: SuperMimicRunnerCfg,
+  representation: StateRepresentation,
+  num_goals: int,
+  num_actions: int,
+  device: str,
+  smpl_frames: torch.Tensor | None = None,
+) -> MultiEncoderAE:
   obs_dim = (
     representation.rep_state_dim
     if cfg.actor_obs == "rep_state"
-    else representation.proprio_obs_dim(wm.num_actions)
+    else representation.proprio_obs_dim(num_actions)
   )
-  task_specs = resolve_task_specs(cfg.tasks, representation, wm.num_goals, device)
+  task_specs = resolve_task_specs(cfg.tasks, representation, num_goals, device)
   slot_mix = dict(cfg.slot_mix)
   if slot_mix.get("smpl", 0.0) != 0.0:
     smpl_task = make_smpl_task(smpl_frames)
@@ -204,7 +216,7 @@ def build_actor(
     slot_mix.pop("smpl", None)
   return MultiEncoderAE(
     obs_dim=obs_dim,
-    action_dim=wm.num_actions,
+    action_dim=num_actions,
     task_specs=task_specs,
     slot_mix=slot_mix,
     latent_dim=cfg.latent_dim,

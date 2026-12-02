@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Install the onboard CPU policy and Unitree DDS worker. No services are started.
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+sonic=${SONIC_ROOT:-"$HOME/GR00T-WholeBodyControl"}
+export CYCLONEDDS_HOME=${CYCLONEDDS_HOME:-"$HOME/cyclonedds/install"}
+uv=${UV:-uv}
+
+# Keep the locked inference packages and replace the training CUDA build of torch
+# with the same release from PyTorch's ARM CPU index.
+requirements=$("$uv" export --frozen --no-dev --extra pico --no-hashes --no-header --no-annotate)
+torch_version=$(sed -nE 's/^torch==([0-9.]+)\+cu130 .*/\1/p' <<<"$requirements")
+if [[ -z "$torch_version" ]]; then
+  echo 'Cannot identify the locked CUDA 13.0 torch release.' >&2
+  exit 1
+fi
+skip=()
+while read -r name; do
+  skip+=(--no-install-package "$name")
+done < <(sed -nE 's/^((cuda-|nvidia-)[a-z0-9-]+|torch|triton)==.*/\1/p' <<<"$requirements" | sort -u)
+"$uv" sync --system-certs --frozen --no-dev --extra pico "${skip[@]}"
+"$uv" pip install --system-certs --python .venv/bin/python --no-deps \
+  --index-url https://download.pytorch.org/whl/cpu "torch==$torch_version+cpu"
+
+sdk=.runtime/teleop
+if [[ ! -x "$sdk/bin/python" ]]; then
+  "$uv" venv --python "$sonic/.venv_teleop/bin/python" "$sdk"
+fi
+# Editable installation keeps the SDK's architecture-specific CRC library.
+"$uv" pip install --system-certs --python "$sdk/bin/python" \
+  "numpy==1.26.4" "opencv-python==4.10.0.84" -e "$sonic/external_dependencies/unitree_sdk2_python"
+
+# Build the TensorRT 10 + CUDA Graph inference library when CUDA/TRT headers exist.
+if [[ -f /usr/local/cuda/include/cuda_runtime.h ]]; then
+  ./deploy/build-trt
+fi

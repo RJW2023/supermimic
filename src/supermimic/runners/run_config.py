@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 import types
+from pathlib import Path
 from typing import Any, Union, get_args, get_origin, get_type_hints
+
+import torch
 
 from supermimic.runners.supermimic_runner import SuperMimicRunnerCfg
 
@@ -36,6 +40,68 @@ def check_representation_matches(task_id: str, representation_name: str) -> None
       f"{task_id} is a {expected} task but the run was trained with "
       f"{representation_name}; pass a matching task id"
     )
+
+
+def load_play_runner_cfg(
+  task_id: str,
+  checkpoint: Path,
+  actor: dict[str, torch.Tensor],
+  dynamics: dict[str, torch.Tensor],
+) -> SuperMimicRunnerCfg:
+  config = checkpoint / "runner_cfg.json"
+  if config.is_file():
+    return load_runner_cfg(json.loads(config.read_text()))
+  return infer_play_runner_cfg(task_id, actor, dynamics)
+
+
+def infer_play_runner_cfg(
+  task_id: str,
+  actor: dict[str, torch.Tensor],
+  dynamics: dict[str, torch.Tensor],
+) -> SuperMimicRunnerCfg:
+  """Recover the network layout of a local checkpoint without a W&B config."""
+  decoder = _linear_weights(actor, "decoder")
+  world_model = _linear_weights(dynamics, "mlp")
+  if not decoder or not world_model:
+    raise ValueError("Checkpoint has no SuperMimic decoder or dynamics MLP")
+  encoders = {key.split(".")[1] for key in actor if key.startswith("encoders.")}
+  if encoders == {"smpl"}:
+    slot_mix = {"smpl": 1.0}
+  elif encoders == {"motion", "velocity", "smpl"}:
+    slot_mix = {"motion": 0.5, "smpl": 0.5}
+  elif encoders == {"motion", "velocity"}:
+    slot_mix = {"motion": 1.0}
+  else:
+    raise ValueError(f"Unsupported checkpoint encoders: {sorted(encoders)}")
+
+  latent_dim = _linear_weights(actor, f"encoders.{min(encoders)}")[-1].shape[0]
+  obs_dim = actor["obs_normalizer._mean"].shape[-1]
+  history_length, extra = divmod(decoder[0].shape[1] - latent_dim, obs_dim)
+  if history_length < 1 or extra:
+    raise ValueError("Checkpoint decoder does not match its observation normalizer")
+
+  return SuperMimicRunnerCfg(
+    representation="maxcoord" if "MaxCoord" in task_id else "gencoord",
+    actor_obs=(
+      "rep_state"
+      if obs_dim == dynamics["state_normalizer._mean"].shape[-1]
+      else "proprio"
+    ),
+    history_length=history_length,
+    latent_dim=latent_dim,
+    actor_hidden_dims=tuple(weight.shape[0] for weight in decoder[:-1]),
+    dynamics_hidden_dims=tuple(weight.shape[0] for weight in world_model[:-1]),
+    slot_mix=slot_mix,
+  )
+
+
+def _linear_weights(state: dict[str, torch.Tensor], prefix: str) -> list[torch.Tensor]:
+  weights = {
+    int(key.removeprefix(f"{prefix}.").removesuffix(".weight")): value
+    for key, value in state.items()
+    if key.startswith(f"{prefix}.") and key.endswith(".weight") and value.ndim == 2
+  }
+  return [weights[index] for index in sorted(weights)]
 
 
 def _rebuild(cls: type, raw: dict[str, Any], defaulted: list[str], prefix: str) -> Any:
