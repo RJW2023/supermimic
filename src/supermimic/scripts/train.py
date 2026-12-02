@@ -6,6 +6,7 @@ import os
 from dataclasses import dataclass
 
 import mjlab.tasks  # noqa: F401
+import mujoco_warp as mjwarp
 import torch
 import torch.distributed as dist
 import tyro
@@ -116,11 +117,22 @@ def train(chosen_task: str, args: TrainConfig, device: str) -> None:
     args.runner.representation = "maxcoord"
     print("[INFO] Auto-detected maxcoord representation from task_id")
 
-  args.env.commands["motion"].sampling_mode = (
+  motion_cfg = args.env.commands["motion"]
+  motion_cfg.sampling_mode = (
     "external" if args.runner.sampling_mode == "return" else args.runner.sampling_mode
   )
+  motion_cfg.cache_external_sampling = args.runner.sampling_mode == "return"
 
   env = create_env(args.env, args.num_envs, device)
+  sim = env.unwrapped.sim
+  sim.wp_model.opt.warn_overflow &= ~int(
+    mjwarp.OverflowType.BROADPHASE
+    | mjwarp.OverflowType.NARROWPHASE
+    | mjwarp.OverflowType.ITERATIONS
+    | mjwarp.OverflowType.LS_ITERATIONS
+  )
+  # Warp specializes these warning flags when it captures the simulation graphs.
+  sim.create_graph()
 
   # Init Runner
   runner = SuperMimicRunner(
@@ -131,7 +143,11 @@ def train(chosen_task: str, args: TrainConfig, device: str) -> None:
     device=device,
   )
 
-  runner.run()
+  try:
+    runner.run()
+  finally:
+    if world_size() > 1:
+      runner.release_update_graphs()
 
 
 if __name__ == "__main__":

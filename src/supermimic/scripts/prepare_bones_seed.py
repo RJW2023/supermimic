@@ -95,6 +95,8 @@ def motion_sources(source: Path) -> Iterator[tuple[str, bytes]]:
 
 
 def name_rejection(clip_id: str) -> str:
+  if clip_id == "kick_back_001__A493":
+    return f"manual:{clip_id}"
   name = clip_id.lower()
   return next((f"name:{word}" for word in NAME_KEYWORDS if word in name), "")
 

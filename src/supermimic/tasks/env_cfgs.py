@@ -7,7 +7,8 @@ from typing import cast
 import mjlab.envs.mdp as mdp
 import torch
 from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
-from mjlab.managers import ObservationGroupCfg, ObservationTermCfg
+from mjlab.managers import EventTermCfg, ObservationGroupCfg, ObservationTermCfg
+from mjlab.managers.event_manager import RecomputeLevel, requires_model_fields
 from mjlab.managers.scene_entity_config import SceneEntityCfg
 from mjlab.tasks.tracking.config.g1.env_cfgs import unitree_g1_flat_tracking_env_cfg
 from mjlab.tasks.tracking.mdp.commands import MotionCommand
@@ -159,6 +160,70 @@ def _goal_obs_group() -> ObservationGroupCfg:
   )
 
 
+SONIC_MASS_DR_BODIES = (
+  "torso_link",
+  "left_wrist_yaw_link",
+  "right_wrist_yaw_link",
+)
+SONIC_MASS_DR_RANGE = (0.8, 2.5)
+SONIC_PUSH_INTERVAL_RANGE_S = (4.0, 6.0)
+G1_TORSO_COM_X_RANGE = (-0.04, 0.06)
+
+
+@requires_model_fields("body_mass", "body_inertia", recompute=RecomputeLevel.set_const)
+def body_mass_and_inertia(
+  env: ManagerBasedRlEnv,
+  env_ids: torch.Tensor | None,
+  ranges: tuple[float, float],
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+  operation: str = "scale",
+) -> None:
+  """Uniformly scale body mass and inertia together without touching body_ipos.
+
+  Matches SONIC level0_4.yaml ``randomize_rigid_body_mass`` (scale in [0.8, 2.5],
+  inertia scaled proportionally with mass) while keeping ``body_ipos`` untouched
+  so it composes cleanly with ``base_com`` in any startup order.
+  """
+  if operation != "scale":
+    raise ValueError(f"Unsupported body_mass_and_inertia operation: {operation!r}")
+
+  asset = env.scene[asset_cfg.name]
+  if env_ids is None:
+    env_ids = torch.arange(env.num_envs, device=env.device, dtype=torch.long)
+  else:
+    env_ids = env_ids.to(env.device, dtype=torch.long)
+
+  body_ids = asset_cfg.body_ids
+  if isinstance(body_ids, slice):
+    local_ids = torch.arange(len(asset.body_names), device=env.device, dtype=torch.long)
+  else:
+    local_ids = torch.as_tensor(body_ids, device=env.device, dtype=torch.long)
+  entity_indices = asset.indexing.body_ids[local_ids].to(
+    device=env.device, dtype=torch.long
+  )
+
+  env_grid, entity_grid = torch.meshgrid(env_ids, entity_indices, indexing="ij")
+
+  def _default_values(field: str) -> torch.Tensor:
+    default_field = env.sim.get_default_field(field)
+    if field in env.sim.per_world_default_fields:
+      return default_field[env_grid, entity_grid]
+    values = default_field[entity_indices].unsqueeze(0)
+    return values.expand((env_ids.numel(),) + values.shape[1:])
+
+  def_mass = _default_values("body_mass")
+  def_inertia = _default_values("body_inertia")
+  lo, hi = ranges
+  scale = torch.empty(
+    (env_ids.numel(), entity_indices.numel()),
+    device=env.device,
+    dtype=def_mass.dtype,
+  ).uniform_(lo, hi)
+
+  env.sim.model.body_mass[env_grid, entity_grid] = def_mass * scale
+  env.sim.model.body_inertia[env_grid, entity_grid] = def_inertia * scale.unsqueeze(-1)
+
+
 def gencoord_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   """Create generalized-coordinate world model environment configuration based on G1 tracking."""
   cfg = unitree_g1_flat_tracking_env_cfg(play=play)
@@ -187,8 +252,24 @@ def gencoord_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   cfg.events = {
     name: term
     for name, term in cfg.events.items()
-    if name in {"foot_friction", "base_com", "encoder_bias"}
+    if name in {"foot_friction", "base_com", "encoder_bias", "push_robot"}
   }
+  if "base_com" in cfg.events:
+    cfg.events["base_com"].params["ranges"] = {
+      **cfg.events["base_com"].params["ranges"],
+      0: G1_TORSO_COM_X_RANGE,
+    }
+  if "push_robot" in cfg.events:
+    cfg.events["push_robot"].interval_range_s = SONIC_PUSH_INTERVAL_RANGE_S
+  cfg.events["body_mass"] = EventTermCfg(
+    mode="startup",
+    func=body_mass_and_inertia,
+    params={
+      "asset_cfg": SceneEntityCfg("robot", body_names=SONIC_MASS_DR_BODIES),
+      "ranges": (1.0, 1.0) if play else SONIC_MASS_DR_RANGE,
+      "operation": "scale",
+    },
+  )
 
   cfg.rewards.pop("self_collisions", None)
   cfg.rewards["joint_limit"].weight = -2.0

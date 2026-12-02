@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from supermimic.sim_context import (
+  BodyMassSpec,
   CoMOffsetSpec,
   EncoderBiasSpec,
   FootFrictionSpec,
@@ -374,3 +375,48 @@ class TestFromEnv:
       "base_com",
       "encoder_bias",
     ]
+
+
+class TestBodyMassSpec:
+  def test_bind_uses_default_mass_and_global_body_ids(self):
+    asset = SimpleNamespace(
+      body_names=("pelvis", "torso_link", "left_wrist_yaw_link"),
+      indexing=SimpleNamespace(body_ids=torch.tensor([2, 3, 4])),
+    )
+    default_mass = torch.tensor([0.0, 0.0, 3.0, 8.0, 0.5])
+    randomized_mass = torch.tensor(
+      [
+        [0.0, 0.0, 3.0, 16.0, 1.0],
+        [0.0, 0.0, 3.0, 6.4, 0.4],
+      ]
+    )
+    env = SimpleNamespace(
+      cfg=SimpleNamespace(
+        events={
+          "body_mass": SimpleNamespace(
+            params={
+              "asset_cfg": SimpleNamespace(
+                name="robot", body_names=("torso_link", "left_wrist_yaw_link")
+              ),
+              "ranges": (0.8, 2.5),
+              "operation": "scale",
+            }
+          )
+        }
+      ),
+      scene={"robot": asset},
+      sim=SimpleNamespace(
+        model=SimpleNamespace(body_mass=randomized_mass),
+        get_default_field=lambda field: default_mass,
+      ),
+      num_envs=2,
+      device="cpu",
+    )
+    ctx = SimContext.from_env(env)
+    assert [s.name for s in ctx.specs] == ["body_mass"]
+    assert ctx.output_dim == 2
+    torch.testing.assert_close(ctx.mean, torch.tensor([13.2, 0.825]))
+    torch.testing.assert_close(ctx.scale, torch.tensor([6.8, 0.425]))
+    norm = ctx.read(env)
+    assert norm.shape == (2, 2)
+    torch.testing.assert_close(norm[1], torch.tensor([-1.0, -1.0]))

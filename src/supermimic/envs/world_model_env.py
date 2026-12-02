@@ -29,6 +29,20 @@ if TYPE_CHECKING:
   from supermimic.representations import StateRepresentation
 
 
+class _CappedMotion:
+  """Read-only ``MotionLoader`` view carrying per-env freeze-frame caps."""
+
+  def __init__(
+    self, motion: Any, frame_cap: torch.Tensor, is_frozen: torch.Tensor
+  ) -> None:
+    self._motion = motion
+    self.frame_cap = frame_cap
+    self.is_frozen = is_frozen
+
+  def __getattr__(self, name: str) -> Any:
+    return getattr(self._motion, name)
+
+
 class WorldModelEnv(ABC):
   """Differentiable world model env for motion tracking.
 
@@ -47,13 +61,22 @@ class WorldModelEnv(ABC):
     history_length: int,
     termination_softness: float,
     device: str = "cpu",
+    *,
+    freeze_frame_prob: float = 0.0,
+    freeze_horizon: int = 32,
   ) -> None:
+    if not 0.0 <= freeze_frame_prob <= 1.0:
+      raise ValueError(
+        f"freeze_frame_prob must be in [0, 1], got {freeze_frame_prob}"
+      )
     self.device = device
     self.dynamics = dynamics
     self.representation = representation
     self.num_envs = batch_size
     self.replay_buffer = replay_buffer
     self.history_length = history_length
+    self._freeze_frame_prob = float(freeze_frame_prob)
+    self._freeze_horizon = max(1, int(freeze_horizon))
 
     # Analytic per-step reward ceiling: positive tracking-reward weights, dt-scaled.
     self.max_step_reward = env.unwrapped.step_dt * sum(
@@ -65,6 +88,19 @@ class WorldModelEnv(ABC):
     motion_cmd = env.unwrapped.command_manager.get_term("motion")
     self.motion = motion_cmd.motion
     self._anchor_index = motion_cmd.motion_anchor_body_index
+
+    if self._freeze_frame_prob > 0.0:
+      self._freeze_cap = torch.zeros(batch_size, dtype=torch.long, device=device)
+      self._is_frozen_rollout = torch.zeros(
+        batch_size, dtype=torch.bool, device=device
+      )
+      self._goal_motion: Any = _CappedMotion(
+        self.motion, self._freeze_cap, self._is_frozen_rollout
+      )
+    else:
+      self._freeze_cap = None
+      self._is_frozen_rollout = None
+      self._goal_motion = self.motion
 
     if termination_softness <= 0.0:
       raise ValueError(
@@ -221,6 +257,29 @@ class WorldModelEnv(ABC):
   def _on_reset(self, batch: TensorDict) -> None:
     """Seed motion times from the sampled batch and refresh goals."""
     self.motion_times = batch["motion_time"]
+    if self._freeze_frame_prob > 0.0:
+      assert self._freeze_cap is not None and self._is_frozen_rollout is not None
+      ends = self.motion.motion_ends
+      clip = torch.searchsorted(ends, self.motion_times, right=True).clamp(
+        max=ends.numel() - 1
+      )
+      clip_last = ends[clip] - 1
+      is_frozen = (
+        torch.rand(self.num_envs, device=self.device) < self._freeze_frame_prob
+      )
+      hold_from_start = torch.rand(self.num_envs, device=self.device) < 0.5
+      if self._freeze_horizon > 1:
+        mid_offset = torch.randint(
+          1, self._freeze_horizon, (self.num_envs,), device=self.device
+        )
+        freeze_offset = torch.where(
+          hold_from_start, torch.zeros_like(mid_offset), mid_offset
+        )
+      else:
+        freeze_offset = torch.zeros_like(self.motion_times)
+      frozen_cap = torch.minimum(self.motion_times + freeze_offset, clip_last)
+      self._freeze_cap.copy_(torch.where(is_frozen, frozen_cap, clip_last))
+      self._is_frozen_rollout.copy_(is_frozen)
     self._update_goal()
     if self.history_length > 1:
       self._past_sensors = self._warmstart_past_sensors(
@@ -229,20 +288,32 @@ class WorldModelEnv(ABC):
     self._latest_sensor = self._synth_sensor()
 
   def _compute_commands(self) -> None:
-    """Advance the reference clip one frame (clamped at clip ends) and refresh."""
+    """Advance the reference clip one frame (clamped at clip/freeze ends) and refresh."""
     next_motion_times = self.motion_times + 1
-    # Membership in the sorted clip ends; torch.isin syncs the host on long lists.
-    ends = self.motion.motion_ends
-    pos = torch.searchsorted(ends, next_motion_times).clamp(max=ends.numel() - 1)
-    at_end = ends[pos] == next_motion_times
-    self.motion_times = torch.where(at_end, self.motion_times, next_motion_times)
+    if self._freeze_cap is not None:
+      self.motion_times = torch.minimum(next_motion_times, self._freeze_cap)
+    else:
+      # Membership in the sorted clip ends; torch.isin syncs the host on long lists.
+      ends = self.motion.motion_ends
+      pos = torch.searchsorted(ends, next_motion_times).clamp(max=ends.numel() - 1)
+      at_end = ends[pos] == next_motion_times
+      self.motion_times = torch.where(at_end, self.motion_times, next_motion_times)
     self._update_goal()
 
   def _update_goal(self) -> None:
     """Compute the reference body state at ``motion_times`` and rebuild goals."""
-    self._ref_body_state = self.motion.body_state(self.motion_times)
+    ref_pos, ref_quat, ref_lin_vel, ref_ang_vel = self.motion.body_state(
+      self.motion_times
+    )
+    if self._freeze_cap is not None and self._is_frozen_rollout is not None:
+      frozen_now = (
+        self._is_frozen_rollout & (self.motion_times >= self._freeze_cap)
+      )[:, None, None]
+      ref_lin_vel = torch.where(frozen_now, torch.zeros_like(ref_lin_vel), ref_lin_vel)
+      ref_ang_vel = torch.where(frozen_now, torch.zeros_like(ref_ang_vel), ref_ang_vel)
+    self._ref_body_state = (ref_pos, ref_quat, ref_lin_vel, ref_ang_vel)
     self._wm_goal_obs, self._actor_goal_obs = self.representation.compute_wm_goal(
-      self.motion, self.motion_times, self.aux_state
+      self._goal_motion, self.motion_times, self.aux_state
     )
     self._build_task_goals()
 

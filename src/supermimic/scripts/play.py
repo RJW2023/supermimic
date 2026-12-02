@@ -94,7 +94,7 @@ def play(task_id: str, cfg: PlayConfig) -> None:
   wm.load_bundle(torch.load(model_dir / "world_model.pt", map_location=device))
   dynamics.eval()
 
-  actor = build_actor(runner_cfg, wm, device)
+  actor = build_actor(runner_cfg, wm, device, training=False)
   actor.load_state_dict(torch.load(model_dir / "actor.pt", map_location=device))
   actor.eval()
 

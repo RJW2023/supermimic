@@ -175,14 +175,18 @@ def goal_window_indices(
 ) -> torch.Tensor:
   """Clamped windowed frame indices ``[t, t+stride, ..., t+(N-1)*stride]``, ``(E, N)``.
 
-  Future offsets are clamped to the last frame of each env's current clip so the
-  window never bleeds into the next concatenated clip — matching how the env
-  advances ``motion_times``.
+  Future offsets are clamped to the last frame of each env's current clip (and
+  optional ``motion.frame_cap`` for freeze-frame augmentation) so the window
+  never bleeds into the next concatenated clip — matching how the env advances
+  ``motion_times``.
   """
   clip = torch.searchsorted(motion.motion_ends, motion_times, right=True)
   # Past-the-end guard: searchsorted returns numel() at the final frame.
   clip = clip.clamp(max=motion.motion_ends.numel() - 1)
   last_valid = motion.motion_ends[clip] - 1
+  frame_cap = getattr(motion, "frame_cap", None)
+  if isinstance(frame_cap, torch.Tensor):
+    last_valid = torch.minimum(last_valid, frame_cap)
   offsets = torch.arange(NUM_GOAL_FRAMES, device=motion_times.device) * stride
   return torch.minimum(motion_times[:, None] + offsets, last_valid[:, None])
 
@@ -194,7 +198,13 @@ def motion_goal_window(
   ``[joint_pos(J), joint_vel(J)]``.
   """
   idx = goal_window_indices(motion, motion_times)
-  frames = torch.cat([motion.joint_pos[idx], motion.joint_vel[idx]], dim=-1)
+  joint_vel = motion.joint_vel[idx]
+  frame_cap = getattr(motion, "frame_cap", None)
+  is_frozen = getattr(motion, "is_frozen", None)
+  if isinstance(frame_cap, torch.Tensor) and isinstance(is_frozen, torch.Tensor):
+    frozen = (is_frozen[:, None] & (idx >= frame_cap[:, None])).unsqueeze(-1)
+    joint_vel = torch.where(frozen, torch.zeros_like(joint_vel), joint_vel)
+  frames = torch.cat([motion.joint_pos[idx], joint_vel], dim=-1)
   return frames.reshape(frames.shape[0], -1)
 
 

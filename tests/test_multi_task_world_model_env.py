@@ -202,3 +202,59 @@ class TestRepresentationApiContract:
     env._update_goal()
     assert torch.isfinite(env._wm_goal_obs).all()
     assert torch.isfinite(env._task_goal_obs["motion"]).all()
+
+
+class TestFreezeFrameAug:
+  def test_freeze_clamps_motion_times_goals_and_zeros_velocities(self):
+    torch.manual_seed(0)
+    cmd_env = make_mock_command_env()
+    motion = cmd_env.unwrapped.command_manager.get_term("motion").motion
+    motion.joint_vel = torch.ones_like(motion.joint_vel)
+    orig_body_state = motion.body_state
+
+    def body_state_with_vel(times):
+      pos, quat, lin_vel, ang_vel = orig_body_state(times)
+      return pos, quat, torch.ones_like(lin_vel), torch.ones_like(ang_vel)
+
+    motion.body_state = body_state_with_vel
+
+    total_frames = motion.joint_pos.shape[0]
+    smpl_frames = torch.zeros(total_frames, 76, dtype=torch.float16)
+    smpl_frames[:, 0] = torch.arange(total_frames, dtype=torch.float16)
+    smpl_frames[:, 72] = 1.0
+    from supermimic.representations import motion_goal_window
+    from supermimic.tasks.smpl import make_smpl_task
+
+    env = MultiTaskWorldModelEnv(
+      dynamics=make_mock_dynamics(),
+      representation=make_mock_wm_representation(BATCH),
+      env=cmd_env,
+      batch_size=BATCH,
+      replay_buffer=make_mock_buffer(),
+      task_specs=[make_smpl_task(smpl_frames)],
+      history_length=1,
+      termination_softness=SOFTNESS,
+      device="cpu",
+      freeze_frame_prob=1.0,
+      freeze_horizon=1,
+    )
+    batch = make_mock_buffer().sample(1, BATCH).squeeze(1)
+    batch["motion_time"] = torch.arange(2, 2 + BATCH, dtype=torch.long)
+    obs = env.reset(batch)
+
+    smpl_win = obs["goal_smpl"].reshape(BATCH, 10, 78)
+    for b in range(BATCH):
+      expected_val = float(batch["motion_time"][b].item())
+      torch.testing.assert_close(
+        smpl_win[b, :, 0], torch.full((10,), expected_val)
+      )
+
+    # Frozen reference body velocities and joint velocities are zeroed.
+    _, _, ref_lin_vel, ref_ang_vel = env._ref_body_state
+    assert torch.equal(ref_lin_vel, torch.zeros_like(ref_lin_vel))
+    assert torch.equal(ref_ang_vel, torch.zeros_like(ref_ang_vel))
+    mgw = motion_goal_window(env._goal_motion, env.motion_times).reshape(BATCH, 10, 2, -1)
+    assert torch.equal(mgw[:, :, 1, :], torch.zeros_like(mgw[:, :, 1, :]))
+
+    env.step(torch.zeros(BATCH, ACTION_DIM))
+    assert torch.equal(env.motion_times, batch["motion_time"])

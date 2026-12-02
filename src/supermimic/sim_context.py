@@ -153,6 +153,71 @@ class EncoderBiasSpec(SimContextSpec):
     return env.scene[self._asset_name].data.encoder_bias
 
 
+class BodyMassSpec(SimContextSpec):
+  """Per-env randomized body masses read from ``env.sim.model.body_mass``."""
+
+  name = "body_mass"
+  dim = 0  # set in bind() from matching body count
+
+  def __init__(self) -> None:
+    self._body_ids: list[int] | None = None
+
+  def bind(self, env: ManagerBasedRlEnv) -> list[tuple[float, float]]:
+    event_cfg = env.cfg.events.get(self.name)
+    if event_cfg is None:
+      raise RuntimeError(f"BodyMassSpec: no event '{self.name}' on env.cfg.events")
+    params = event_cfg.params
+    asset_cfg = params["asset_cfg"]
+    asset = env.scene[asset_cfg.name]
+    pattern = asset_cfg.body_names
+    if isinstance(pattern, str):
+      pat = re.compile(pattern)
+      matches = [i for i, name in enumerate(asset.body_names) if pat.fullmatch(name)]
+    elif isinstance(pattern, (list, tuple)) and pattern:
+      matches = []
+      for item in pattern:
+        pat = re.compile(item)
+        for i, name in enumerate(asset.body_names):
+          if (name == item or pat.fullmatch(name)) and i not in matches:
+            matches.append(i)
+    else:
+      raise ValueError(f"BodyMassSpec: '{self.name}' has empty body_names")
+    if not matches:
+      raise ValueError(
+        f"BodyMassSpec: no bodies in '{asset_cfg.name}' match {pattern!r}"
+      )
+
+    self._body_ids = [self._global_entity_id(asset, "body", i) for i in matches]
+    self.dim = len(self._body_ids)
+
+    default_masses = self._default_masses(env, self._body_ids)
+    lo, hi = params["ranges"]
+    operation = str(params.get("operation", "scale"))
+    if operation == "scale":
+      return [(m0 * lo, m0 * hi) for m0 in default_masses]
+    if operation == "add":
+      return [(m0 + lo, m0 + hi) for m0 in default_masses]
+    if operation == "abs":
+      return [(lo, hi) for _ in default_masses]
+    raise ValueError(f"BodyMassSpec: unsupported operation {operation!r}")
+
+  @staticmethod
+  def _default_masses(env: ManagerBasedRlEnv, body_ids: list[int]) -> list[float]:
+    if hasattr(env.sim, "get_default_field"):
+      default_field = env.sim.get_default_field("body_mass")
+      if default_field.ndim == 2:
+        return [float(default_field[0, gid].item()) for gid in body_ids]
+      return [float(default_field[gid].item()) for gid in body_ids]
+    if hasattr(env.sim, "mj_model"):
+      return [float(env.sim.mj_model.body_mass[gid]) for gid in body_ids]
+    return [float(env.sim.model.body_mass[0, gid].item()) for gid in body_ids]
+
+  def read(self, env: ManagerBasedRlEnv) -> torch.Tensor:
+    if self._body_ids is None:
+      raise RuntimeError("BodyMassSpec.read() called before bind()")
+    return env.sim.model.body_mass[:, self._body_ids]
+
+
 class SimContext(nn.Module):
   def __init__(self, specs: list[SimContextSpec], ranges: list[tuple[float, float]]):
     super().__init__()
@@ -172,6 +237,7 @@ class SimContext(nn.Module):
       FootFrictionSpec,
       CoMOffsetSpec,
       EncoderBiasSpec,
+      BodyMassSpec,
     )
     specs = [c() for c in candidates if c.name in env.cfg.events]
     if not specs:

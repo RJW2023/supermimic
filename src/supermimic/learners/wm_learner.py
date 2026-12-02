@@ -7,8 +7,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 import torch
+import torch.distributed as dist
 from tensordict import TensorDict
 
+from supermimic.distributed import average_gradients, world_size
 from supermimic.learners.learner_utils import (
   CapturedUpdate,
   _optimize_step,
@@ -43,6 +45,73 @@ class WorldModelLearnerCfg:
   nominal_error_body_avel: float = 3.14
 
 
+class _ShardedMuonStep:
+  """Share the two equal-sized WM Muon updates between the two NCCL ranks."""
+
+  @classmethod
+  def from_optimizers(
+    cls,
+    optimizers: list[torch.optim.Optimizer],
+    params: list[torch.Tensor],
+    device: str,
+  ) -> _ShardedMuonStep | None:
+    if world_size() != 2 or dist.get_backend() != "nccl":
+      return None
+    if len(optimizers) != 2 or not isinstance(optimizers[1], torch.optim.Muon):
+      return None
+    group = optimizers[1].param_groups[0]
+    matrices = tuple(group["params"])
+    if len(matrices) != 2 or matrices[0].shape != matrices[1].shape:
+      return None
+    rank = dist.get_rank()
+    group["params"] = [matrices[rank]]
+    return cls(optimizers, params, matrices, rank, device)
+
+  def __init__(self, optimizers, params, matrices, rank, device) -> None:
+    self.optimizers = optimizers
+    self.params = params
+    self.matrices = matrices
+    self.owner = matrices[rank]
+    self.peer = matrices[1 - rank]
+    self.peer_rank = 1 - rank
+    matrix_positions = {id(p): i for i, p in enumerate(matrices)}
+    self.adam_params = [p for p in params if id(p) not in matrix_positions]
+    # Restore the original parameter order when constructing the clipping norm.
+    adam_positions = {id(p): i + 2 for i, p in enumerate(self.adam_params)}
+    positions = matrix_positions | adam_positions
+    self.norm_order = torch.tensor([positions[id(p)] for p in params], device=device)
+    self.matrix_norms = torch.empty(2, device=device, dtype=self.owner.dtype)
+    self.weights = torch.empty(
+      (2, self.owner.numel()), device=device, dtype=self.owner.dtype
+    )
+
+  def __call__(self, loss: torch.Tensor) -> None:
+    for param in self.params:
+      param.grad = None
+    loss.backward()
+    with torch.no_grad():
+      gradients = torch.cat([p.grad.flatten() for p in self.matrices])
+      dist.reduce_scatter_single(self.owner.grad.view(-1), gradients)
+      self.owner.grad.mul_(0.5)
+      average_gradients(self.adam_params)
+
+      norm = torch._foreach_norm([self.owner.grad], 2.0)[0]
+      dist.all_gather_single(self.matrix_norms, norm.reshape(1))
+      adam_norms = torch.stack(
+        torch._foreach_norm([p.grad for p in self.adam_params], 2.0)
+      )
+      norms = torch.cat((self.matrix_norms, adam_norms))[self.norm_order]
+      total_norm = torch.linalg.vector_norm(norms, 2.0)
+      torch.nn.utils.clip_grads_with_norm_(
+        [self.owner, *self.adam_params], 1.0, total_norm
+      )
+      for optimizer in self.optimizers:
+        optimizer.step()
+
+      dist.all_gather_single(self.weights.flatten(), self.owner.flatten())
+      self.peer.copy_(self.weights[self.peer_rank].view_as(self.peer))
+
+
 class WorldModelLearner:
   """Trainer for World Model (Supervised)."""
 
@@ -60,6 +129,10 @@ class WorldModelLearner:
 
     self._all_params = list(dynamics.parameters())
     self.optimizers = build_optimizers([dynamics], self.cfg.lr, device=self.device)
+
+    self._sharded_step = _ShardedMuonStep.from_optimizers(
+      self.optimizers, self._all_params, self.device
+    )
 
     # Bryson's rule: each named channel group is weighted 1 / nominal_error^2.
     self.loss_group_weights = {
@@ -133,7 +206,10 @@ class WorldModelLearner:
       )
 
       # 3. Backprop
-      _optimize_step(self.optimizers, loss_state, self._all_params, max_norm=1.0)
+      if self._sharded_step is None:
+        _optimize_step(self.optimizers, loss_state, self._all_params, max_norm=1.0)
+      else:
+        self._sharded_step(loss_state)
 
       # 4. Logging
       stats.append(torch.cat([loss_state.unsqueeze(0), group_mse]).detach())

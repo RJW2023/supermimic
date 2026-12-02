@@ -7,10 +7,19 @@ import torch
 from supermimic.representations import GenCoordRepresentation
 from supermimic.runners.supermimic_runner import build_actor
 from supermimic.scripts.train import TrainConfig
+from supermimic.tasks.env_cfgs import (
+  G1_TORSO_COM_X_RANGE,
+  SONIC_MASS_DR_BODIES,
+  SONIC_MASS_DR_RANGE,
+  SONIC_PUSH_INTERVAL_RANGE_S,
+  gencoord_env_cfg,
+)
 from supermimic.tasks.smpl import (
   SMPL_FRAME_DIM,
   SMPL_FRAMES_FILE,
+  SMPL_GOAL_NOISE,
   SMPL_JOINT_DIM,
+  build_smpl_goal,
   load_smpl_frames,
   make_smpl_task,
 )
@@ -61,3 +70,88 @@ def test_smpl_training_default_builds_one_encoder_and_trains_decoder():
   actions.square().mean().backward()
   assert actor.encoders["smpl"][0].weight.grad is not None
   assert actor.decoder[0].weight.grad is not None
+
+
+def test_smpl_goal_uses_full_3d_robot_orientation():
+  frames = torch.zeros(2, SMPL_FRAME_DIM, dtype=torch.float16)
+  frames[:, SMPL_JOINT_DIM] = 1.0  # identity SMPL root quat
+  motion = SimpleNamespace(motion_ends=torch.tensor([2]))
+  # 30 deg pitch forward around +Y: quat = [cos(15 deg), 0, sin(15 deg), 0]
+  theta = torch.tensor(torch.pi / 6)
+  c, s = torch.cos(theta / 2), torch.sin(theta / 2)
+  aux_pitched = torch.tensor([[0.0, 0.0, 0.0, c, 0.0, s, 0.0]])
+  aux_level = torch.tensor([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]])
+
+  task = make_smpl_task(frames)
+  g_level = task.extract_training_goal(motion, torch.tensor([0]), aux_level)
+  g_pitched = task.extract_training_goal(motion, torch.tensor([0]), aux_pitched)
+  ori_level = g_level.reshape(1, 10, SMPL_JOINT_DIM + 6)[0, 0, -6:]
+  ori_pitched = g_pitched.reshape(1, 10, SMPL_JOINT_DIM + 6)[0, 0, -6:]
+
+  # Under full 3D inverse rotation R_y(-30 deg), col0 = [cos30, 0, sin30], col1 = [0, 1, 0].
+  expected = torch.tensor(
+    [torch.cos(theta), 0.0, 0.0, 1.0, torch.sin(theta), 0.0]
+  )
+  torch.testing.assert_close(ori_pitched, expected, atol=1e-5, rtol=1e-5)
+  assert not torch.allclose(ori_pitched, ori_level)
+
+
+def test_smpl_goal_noise_bounds_and_eval_determinism():
+  torch.manual_seed(0)
+  frames = torch.zeros(4, SMPL_FRAME_DIM, dtype=torch.float16)
+  frames[:, SMPL_JOINT_DIM] = 1.0
+  motion = SimpleNamespace(motion_ends=torch.tensor([4]))
+  aux = torch.tensor([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]], requires_grad=True)
+
+  clean_task = make_smpl_task(frames, goal_noise=0.0)
+  noisy_task = make_smpl_task(frames, goal_noise=SMPL_GOAL_NOISE)
+  clean = clean_task.extract_training_goal(motion, torch.tensor([0]), aux)
+  noisy = noisy_task.extract_training_goal(motion, torch.tensor([0]), aux)
+  diff = (noisy - clean).abs()
+  assert diff.max() <= SMPL_GOAL_NOISE + 1e-6
+  assert diff.max() > 0.01
+  noisy.sum().backward()
+  assert aux.grad is not None and torch.isfinite(aux.grad).all()
+
+  # build_actor(training=False) disables SMPL goal noise for replay/eval.
+  cfg = TrainConfig.from_task("SuperMimic-GenCoord-G1").runner
+  cfg.actor_hidden_dims = (16,)
+  wm = SimpleNamespace(
+    representation=GenCoordRepresentation(29, torch.zeros(29)),
+    num_goals=670,
+    num_actions=29,
+  )
+  eval_actor = build_actor(cfg, wm, "cpu", frames, training=False)
+  g1 = eval_actor.task_specs[0].extract_training_goal(
+    motion, torch.tensor([0]), aux.detach()
+  )
+  g2 = eval_actor.task_specs[0].extract_training_goal(
+    motion, torch.tensor([0]), aux.detach()
+  )
+  torch.testing.assert_close(g1, g2)
+  torch.testing.assert_close(
+    g1, build_smpl_goal(frames[torch.tensor([[0, 1, 2, 3, 3, 3, 3, 3, 3, 3]])].float(), aux.detach()[:, 3:7])
+  )
+
+
+def test_gencoord_env_cfg_sonic_dr_events():
+  train_cfg = gencoord_env_cfg(play=False)
+  assert set(train_cfg.events) == {
+    "foot_friction",
+    "base_com",
+    "encoder_bias",
+    "push_robot",
+    "body_mass",
+  }
+  assert train_cfg.events["base_com"].params["ranges"][0] == G1_TORSO_COM_X_RANGE
+  assert train_cfg.events["push_robot"].interval_range_s == SONIC_PUSH_INTERVAL_RANGE_S
+  mass_event = train_cfg.events["body_mass"]
+  assert mass_event.mode == "startup"
+  assert tuple(mass_event.params["asset_cfg"].body_names) == SONIC_MASS_DR_BODIES
+  assert mass_event.params["ranges"] == SONIC_MASS_DR_RANGE
+  assert mass_event.params["operation"] == "scale"
+
+  play_cfg = gencoord_env_cfg(play=True)
+  assert "push_robot" not in play_cfg.events
+  assert "body_mass" in play_cfg.events
+  assert play_cfg.events["body_mass"].params["ranges"] == (1.0, 1.0)

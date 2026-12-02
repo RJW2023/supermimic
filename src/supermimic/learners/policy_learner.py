@@ -8,6 +8,7 @@ import torch
 import torch.nn as nn
 from tensordict import TensorDict
 
+from supermimic.distributed import world_size
 from supermimic.envs.world_model_env import WorldModelEnv
 from supermimic.learners.learner_utils import (
   CapturedUpdate,
@@ -158,6 +159,10 @@ class ActorCriticPolicyLearner(BpttPolicyLearner):
   ):
     super().__init__(policy, wm_env, cfg, device)
     self.critic = critic
+    compile_critic = torch.device(device).type == "cuda" and world_size() > 1
+    # Keep the original module for optimizer and checkpoint state.
+    self._critic_forward = torch.compile(critic) if compile_critic else critic
+    self._gae_returns = torch.compile(gae_returns) if compile_critic else gae_returns
     self.critic_optimizers = build_optimizers([critic], self.cfg.lr, device=device)
     self._v_max = self.wm_env.max_step_reward / (1 - self.cfg.gamma)
 
@@ -165,7 +170,7 @@ class ActorCriticPolicyLearner(BpttPolicyLearner):
     self, obs: TensorDict, survival: torch.Tensor, term_prob: torch.Tensor
   ) -> torch.Tensor:
     self.critic.requires_grad_(False)
-    value = self.critic(obs["critic"]).clamp(max=self._v_max).squeeze(-1)
+    value = self._critic_forward(obs["critic"]).clamp(max=self._v_max).squeeze(-1)
     alive = survival if self.cfg.survival_masking else 1.0 - term_prob
     return self.cfg.gamma**self.cfg.horizon * value * alive
 
@@ -174,9 +179,9 @@ class ActorCriticPolicyLearner(BpttPolicyLearner):
   ) -> dict[str, torch.Tensor]:
     steps = torch.stack(rollout)
     with torch.no_grad():
-      values = self.critic(steps["critic"])
-      last_value = self.critic(last_obs["critic"])
-    returns = gae_returns(
+      values = self._critic_forward(steps["critic"])
+      last_value = self._critic_forward(last_obs["critic"])
+    returns = self._gae_returns(
       values,
       last_value,
       steps["reward"].unsqueeze(-1),
@@ -190,7 +195,7 @@ class ActorCriticPolicyLearner(BpttPolicyLearner):
     losses = []
     for _ in range(5):
       for idx in perm.view(4, -1):
-        loss = (returns[idx] - self.critic(obs[idx])).pow(2).mean()
+        loss = (returns[idx] - self._critic_forward(obs[idx])).pow(2).mean()
         _optimize_step(
           self.critic_optimizers, loss, self.critic.parameters(), max_norm=1.0
         )

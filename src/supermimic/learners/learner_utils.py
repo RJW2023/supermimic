@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import functools
+import os
 from collections.abc import Callable, Iterable, Sequence
 
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 from tensordict import TensorDict
 
@@ -113,15 +115,20 @@ class CapturedUpdate:
   ):
     self._fn = fn
     self._state = state
-    self._warmup = warmup
+    distributed = world_size() > 1
+    self._use_graph = not distributed or (
+      dist.get_backend() == "nccl"
+      and os.environ.get("SUPERMIMIC_DISTRIBUTED_CUDA_GRAPHS", "1") == "1"
+    )
+    # Warm up each rank's NCCL updates and compiled kernels before capture.
+    self._warmup = max(warmup, 11) if distributed and self._use_graph else warmup
     self._inputs: TensorDict | None = None
     self._graph: torch.cuda.CUDAGraph | None = None
     self._identity: list[int] = []
     self._outputs: dict[str, torch.Tensor] = {}
 
   def __call__(self, inputs: TensorDict) -> dict[str, torch.Tensor]:
-    # Keep NCCL collectives outside CUDA graph capture and replay.
-    if world_size() > 1:
+    if not self._use_graph:
       return self._fn(inputs)
     state = self._state()
     if not state[0].is_cuda:
@@ -140,12 +147,21 @@ class CapturedUpdate:
         torch.cuda.current_stream().wait_stream(stream)
         return outputs
       if self._graph is None:
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph, pool=pool, stream=stream):
+        self._graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(self._graph, pool=pool, stream=stream):
           self._outputs = self._fn(self._inputs)
-        self._graph, self._identity = graph, _identity(self._state())
+        self._identity = _identity(self._state())
+        if world_size() > 1:
+          # Return unused warmup allocations before Warp next launches its graph.
+          torch.cuda.empty_cache()
       elif _identity(state) != self._identity:
         raise RuntimeError("a captured tensor moved")
       self._graph.replay()
       torch.cuda.current_stream().synchronize()
       return self._outputs
+
+  def close(self) -> None:
+    """Release the graph's NCCL resources before destroying its process group."""
+    if self._graph is not None:
+      self._graph.reset()
+      self._graph = None
