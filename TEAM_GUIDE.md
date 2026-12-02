@@ -21,7 +21,36 @@
   5. Individual contribution and understanding（个人贡献与对整体方法的理解）
 - **重要提示**：课程评分明确强调**不要求发表级创新，重视清晰的改动动机、严谨的实验分析，以及分析透彻的负面结果（negative findings）**。
 
-### 0.2 仓库地址与按成员分配的分支指引（必看！）
+### 0.2 项目动机与核心推进主线（Motivation & Storyline，全员 & 报告核心主轴）
+
+> **一句话主线**：**复现 SuperMimic（G1 关节空间跟踪基线）→ 突破原工作“仅支持 G1 关节 encoder、无法直接遥操”的瓶颈 → 新增面向实时遥操作的 SMPL Encoder 并升级为双编码器联合训练 → 完成未见 LAFAN1 泛化评测与 Unitree G1 真机 PICO 遥操验证。**
+
+```mermaid
+flowchart LR
+    M1["1. 主线起点：复现 SuperMimic<br/>可微世界模型 + 32 步 BPTT<br/>G1 motion encoder（离线跟踪高效）"]
+    M2["2. 原工作局限（痛点）<br/>仅支持 G1 关节角输入 + 0.9 s 未来前瞻<br/>直接遥操被迫依赖在线 IK（延迟/失真）且非因果"]
+    M3["3. 核心改进：引入 SMPL Encoder<br/>直接编码人体 SMPL 骨架（零在线 IK）<br/>10 帧连续 0.18 s 因果窗口 + 3D 根朝向<br/>升级 SONIC 多路 BC 双编码器联合训练"]
+    M4["4. 闭环验证<br/>未见 LAFAN1 零样本泛化（OOD）<br/>SONIC MuJoCo 消融 + G1 真机 PICO 遥操"]
+    M1 --> M2 --> M3 --> M4
+```
+
+报告的 Abstract、Introduction 与现场答辩必须紧扣以下四层递进逻辑展开：
+
+1. **主线起点：为什么先复现 SuperMimic？**
+   - 传统人形全身动作跟踪多依赖无模型强化学习（如 PPO），在大规模动作库（十万级轨迹）上样本开销大、训练成本高；
+   - **SuperMimic** 通过构建**可微世界模型（Differentiable World Model）**并利用 32 步短视界 BPTT Actor-Critic 直接沿动力学回传一阶策略梯度，大幅提升全身运动跟踪的训练效率。因此，本项目以完整复现 SuperMimic（GenCoord 表征 + Unitree G1 29-DOF 跟踪）为基准主线。
+2. **核心痛点：原版 SuperMimic 为什么不能直接做实时遥操作？**
+   - 原版 SuperMimic **仅支持面向 G1 机器人关节空间的目标编码器（G1 `motion` encoder）**，在真实人形遥操作（如 PICO VR 遥操）场景下存在两道硬壁垒：
+     - **跨具身输入壁垒（被迫依赖在线 IK 重定向）**：VR 设备采集的是人体骨架姿态（SMPL），而非 G1 的 29 维关节角。若强行沿用原版 G1 encoder，必须在推理前串接在线人体→G1 逆运动学（IK）重定向，不仅增加系统延迟，还会引入 IK 奇异抖动与跨体型比例失真；
+     - **非因果前瞻壁垒（无法在线实时响应）**：原版 G1 `motion` encoder 依赖 `stride=5`、跨度约 **0.9 s 的未来动作前瞻**，适合离线动作库回放，但在实时遥操作中不可能预先获知人类未来 0.9 s 的动作。
+3. **核心改进：加入面向实时遥操作的 SMPL Encoder，并构建双编码器联合训练框架**
+   - **零 IK、因果化的原生 SMPL Encoder**：在 SuperMimic 的共享潜在空间与共享解码器架构中新增 **`smpl` encoder**，直接消费 10 帧连续 50 Hz（`stride=1`，**0.18 s** 短时因果窗口）的骨盆局部系 24 关节点人体 SMPL 坐标 + 机器人 3D 相对根朝向，直接映射至 32 维隐空间并由共享解码器输出 29-DOF G1 动作——**整条遥操链路完全消除在线 IK 重定向**，天然适配 PICO VR 实时流；
+   - **从单编码器消融演进至双编码器联合统一框架**：在保留复现基线 **`g1-only`**（同构上界）与消融基线 **`smpl-only`** 的前提下，采用 **SONIC 风格的多路 BC 对齐方式**将 `motion` 与 `smpl` 双编码器联合训练到同一共享潜在空间与共享解码器，使单个模型同时具备离线 G1 参考跟踪与实时人体遥操作能力，并借跨模态对齐增强跨具身泛化。
+4. **实验闭环与真机验证**：
+   - 在训练从未见过的 **LAFAN1** 数据集上检验跨具身与世界模型的**零样本 OOD 泛化**，并与 BONES-SEED 域内（ID）结果对照；
+   - 通过 SONIC DR、跨仿真动力学对齐（PD 增益、惯量补偿、0.25 s 平滑接管）与 Jetson Orin TensorRT + CUDA Graph 50 Hz 部署，完成从仿真复现到 **PICO 实时遥操 Unitree G1 真机**的端到端闭环验证。
+
+### 0.3 仓库地址与按成员分配的分支指引（必看！）
 
 - **GitHub 私有仓库**：`https://github.com/RJW2023/supermimic.git`（受邀协作者均可克隆与下载 Release）
 - **配套依赖仓库**：`https://github.com/HybridRobotics/mjlab_research.git`（已验证提交：`dd51a9fcc98791a2f0b018b3c7f71a3eefd5ecdd`，与 `supermimic` 放在同一父目录；仅训练与仿真组需要，纯写报告成员可按需跳过）
@@ -45,7 +74,7 @@
 > ```
 > 即可无痛拿到最新的代码或 `results/` 数据，无需切换离开自己的专属分支。
 
-### 0.3 共享数据与权重资产（GitHub Release）
+### 0.4 共享数据与权重资产（GitHub Release）
 
 - **已发布 Release v1**：`https://github.com/RJW2023/supermimic/releases/tag/rl-project-assets-v1`
   - `bones-seed-cci-smoke.tar.gz`（13.5 MB）：91 条配对 G1 + SMPL 烟雾与域内（ID）参考测试集
@@ -59,7 +88,7 @@
 > `rl-project` 基线提交 `a60cfd2` 引入了 CCI 侧的 **SONIC DR（`body_mass` 随机化，使 `SimContext` 从 33 维变为 36 维）** 与 **完整 3D 根朝向（`build_smpl_goal` 使用 `quat_inv(robot_quat)` 替代 `yaw_quat`）**。  
 > 而 `rl-project-assets-v1` 中的历史权重 `world_model.pt` 均为 **33 维** `SimContext`。评测脚本加载 `world_model.pt` 时必须**自动检查 `sim_context["mean"]` 维度**：为 33 维时在构造环境前 `env_cfg.events.pop("body_mass", None)`，为 36 维（新版权重）时保留 `body_mass`；同时支持 `--smpl-ori-mode {3d,yaw}` 兼容不同训练期权重并在 `runs_meta.json` 中如实登记。
 
-### 0.4 最终技术路线与统一叙事口径
+### 0.5 最终技术路线与实验对照口径
 
 1. **SuperMimic 复现与配对数据构建**：在 BONES-SEED 数据集上复现 GenCoord 可微世界模型与 G1 `motion` encoder，构建 50 Hz 配对 G1–SMPL 数据流水线（`prepare_bones_seed.py`，99.9946% 精确 ID/镜像匹配）。
 2. **基于 SONIC 多路 BC 对齐的双编码器联合训练框架（最终主方法）**：
@@ -74,7 +103,7 @@
 4. **SONIC DR / 3D 朝向、实时 PICO 遥操作与 Unitree G1 29-DOF 真机部署**：
    - 包含躯干/手腕质量惯量缩放 DR、完整 3D 根朝向、SONIC Balance Idle ↔ SMPL Pose 0.25 s 平滑接管、三类硬安全看门狗、以及 Jetson Orin 上的 TensorRT FP32 + CUDA Graph 50 Hz 推理与 `RealDeployLogger` 遥测。
 
-### 0.5 给所有成员与 AI Agent 的全局红线
+### 0.6 给所有成员与 AI Agent 的全局红线
 
 1. **分支红线**：只在自己分配的 `rl-project-*` 分支提交，**严禁**直接推送到 `main` 或 `smpl-encoder`。
 2. **大文件红线**：**严禁**将 `.pt`、`.onnx`、`.trt`、`.npy`、`.npz`、`.mp4`、`.tar.gz` 或 LaTeX 临时构建文件（`.aux/.log/.out/.fls/.fdb_latexmk`）提交进 Git。大权重与数据集走 GitHub Release，演示视频走外链并在报告中附链接。
@@ -410,7 +439,7 @@ git merge origin/rl-project
 #### C.2 双人分工与推荐报告结构（防冲突拆分）
 
 - **成员 C1（例如李承坤）负责文件**：`report/main.tex`、`report/sections/intro.tex`、`report/sections/related.tex`、`report/sections/method.tex`、`report/figures/fig1_architecture.*`、`report/figures/fig2_state_machine.*`
-  - 覆盖：Abstract、Introduction & 3 个 RQ、Related Work、RL Problem Formulation（93 维观测 / 10 帧历史 / Bryson's Rule 8 步 WM / 32 步 BPTT + 生存掩码 + GAE Critic / ReturnSampler RSI）、Methodology（配对数据 + LAFAN1 OOD 筛选协议 + **SONIC 多路 BC 双编码器联合框架** + SONIC DR & 3D 根朝向 + PICO 状态机 & TensorRT）。
+  - 覆盖：Abstract、Introduction（**严格按第 0.2 节主线推进：复现 SuperMimic → 原工作仅支持 G1 关节 encoder 与 0.9 s 前瞻导致无法直接遥操 → 新增 0.18 s 因果 SMPL encoder 消除在线 IK + SONIC 多路 BC 双编码器联合训练 → 未见 LAFAN1 泛化与真机 PICO 遥操验证**）、Related Work、RL Problem Formulation（93 维观测 / 10 帧历史 / Bryson's Rule 8 步 WM / 32 步 BPTT + 生存掩码 + GAE Critic / ReturnSampler RSI）、Methodology（配对数据 + LAFAN1 OOD 筛选协议 + **SONIC 多路 BC 双编码器联合框架** + SONIC DR & 3D 根朝向 + PICO 状态机 & TensorRT）。
 - **成员 C2（例如王梓鹏）负责文件**：`scripts/eval/plot_report_figures.py`、`report/sections/experiments.tex`、`report/sections/limitations.tex`、`report/sections/contributions.tex`、`report/tables/*.tex`
   - 覆盖：自动化读取 `results/` 生成全部论文级矢量图（PDF）与 LaTeX 表格（Table 2 主表 OOD LAFAN1 + ID Smoke、Fig. 3 动作类别柱状图、Fig. 4 训练曲线 + ID/OOD 世界模型开环误差 + 吞吐加速比、Table 3 & Fig. 5 Sim-to-Sim 消融、Table 4 & Fig. 6 真机 TRT 延迟与 Sim-vs-Real 波形）、Failure Cases & Negative Findings 深度剖析、Limitations & Future Work、5 人贡献表与支撑材料链接核验。
 
@@ -462,14 +491,13 @@ gh pr create --base rl-project --head rl-project-report \
 
 #### C.5 给 AI Agent 的 Prompt 模板
 
-> **Prompt C1（基于合并源码精准撰写 RL 形式化与方法论 LaTeX）**
+> **Prompt C1（按 Motivation 主线与合并源码起草 Introduction & Method LaTeX）**
 > ```text
-> 请阅读 TEAM_GUIDE.md 全文，确认当前处于 rl-project-report 分支（且已 merge 最新 origin/rl-project），核对以下真实源码：
+> 请阅读 TEAM_GUIDE.md 全文（重点严格遵循第 0.2 节的 Motivation 推进主线），确认当前处于 rl-project-report 分支（且已 merge 最新 origin/rl-project），核对以下真实源码：
 > models.py, wm_learner.py, policy_learner.py, tracking_reward.py, smpl.py, representations.py, env_cfgs.py, sim_context.py, g1_teleop_policy.py, trt_runtime.py，以及 results/training/runs_meta.json（若已存在）。
-> 请在 report/sections/method.tex 起草英文学术论文风格的方法章节：
-> 1. Problem Formulation & Differentiable World Model MBRL（严格写出 93 维本体观测、10 帧历史、8 步 Bryson's Rule WM 损失、32 步 BPTT + 生存掩码 + GAE Critic 公式）；
-> 2. Unified Dual-Encoder Architecture with SONIC Multi-Way BC Alignment（对比 motion 0.9s stride=5 与 smpl 0.18s stride=1 + 完整 3D 根朝向，严格依据最终合并代码与 runs_meta.json 写出多路 BC 损失；若联合代码尚未合入则标出 TODO，严禁臆造公式）；
-> 3. SONIC DR, Real-Time PICO Teleoperation & Sim-to-Real Alignment。
+> 请在 report/sections/ 下分别起草 intro.tex 与 method.tex（英文学术会议风格）：
+> 1. intro.tex 必须按“主线：复现 SuperMimic（可微世界模型高效全身跟踪）→ 原工作痛点（仅支持 G1 关节 encoder，强依赖在线 IK 重定向且需 0.9 s 非因果前瞻，无法直接做实时遥操）→ 核心改进（新增面向实时 PICO 遥操的 0.18 s 因果 SMPL encoder + SONIC 多路 BC 双编码器联合训练）→ 验证闭环（未见 LAFAN1 零样本泛化 + SONIC MuJoCo 消融 + G1 真机部署）”四段递进展开，并给出清晰贡献点列表；
+> 2. method.tex 包含：(a) Problem Formulation & Differentiable World Model MBRL（严格写出 93 维本体观测、10 帧历史、8 步 Bryson's Rule WM 损失、32 步 BPTT + 生存掩码 + GAE Critic 公式）；(b) Unified Dual-Encoder Architecture with SONIC Multi-Way BC Alignment（对比原版 G1 motion 0.9s stride=5 与新增 SMPL 0.18s stride=1 + 完整 3D 根朝向，严格依据最终合并代码与 runs_meta.json 写出多路 BC 损失；若联合代码尚未合入则标出 TODO，严禁臆造公式）；(c) SONIC DR, Real-Time PICO Teleoperation & Sim-to-Real Alignment。
 > ```
 
 > **Prompt C2（一键读取 `results/` 生成论文级矢量图与 LaTeX 表格）**
