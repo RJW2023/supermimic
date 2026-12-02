@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from rsl_rl.modules import EmpiricalNormalization
 from tensordict import TensorDict
 
@@ -28,16 +30,36 @@ class _CudaGraphNormalization(EmpiricalNormalization):
     self._std = std_buf
 
 
+class _BFloat16Linear(nn.Linear):
+  """Run hidden GEMMs in BF16 while keeping model parameters and outputs FP32."""
+
+  def forward(self, input: torch.Tensor) -> torch.Tensor:
+    if (
+      not input.is_cuda
+      or input.dtype != torch.float32
+      or self.weight.dtype != torch.float32
+    ):
+      return super().forward(input)
+
+    # Record the weight cast so every optimizer step uses the latest FP32 weight,
+    # including when several updates run inside the same CUDA Graph.
+    bias = self.bias.bfloat16() if self.bias is not None else None
+    return F.linear(input.bfloat16(), self.weight.bfloat16(), bias).float()
+
+
 def build_mlp(
   input_dim: int,
   hidden_dims: tuple[int, ...],
   output_dim: int,
 ) -> nn.Sequential:
   """Build an MLP: ``input_dim → (Linear → LN → GELU)* → Linear(output_dim)``."""
+  hidden_linear = (
+    _BFloat16Linear if os.environ.get("SUPERMIMIC_BF16_LINEAR") == "1" else nn.Linear
+  )
   layers: list[nn.Module] = []
   curr = input_dim
   for h in hidden_dims:
-    layers += [nn.Linear(curr, h), nn.LayerNorm(h), nn.GELU()]
+    layers += [hidden_linear(curr, h), nn.LayerNorm(h), nn.GELU()]
     curr = h
   layers.append(nn.Linear(curr, output_dim))
   return nn.Sequential(*layers)

@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import torch
@@ -79,9 +80,8 @@ class ReplayBuffer:
     ages = current_age[:, None] + (
       torch.arange(L, device=dev) - (L - 1)
     )  # (B, L), newest last
-    ended = (self._storage["terminated"] | self._storage["truncated"])[
-      env_idx[:, None], (base + ages.clamp(min=0)) % T
-    ]
+    index = env_idx[:, None], (base + ages.clamp(min=0)) % T
+    ended = self._storage["terminated"][index] | self._storage["truncated"][index]
     # Reachable = contiguous in-episode suffix ending at the (always-valid) newest
     # frame; a stored done at an earlier slot ends the prior episode there.
     valid = (ages >= 0) & ~ended.bool()
@@ -94,6 +94,21 @@ class ReplayBuffer:
     return self._storage[env_idx[:, None], slot], ~reachable
 
   def sample(self, sequence_length: int, batch_size: int) -> TensorDict:
+    return next(self.sample_batches(sequence_length, batch_size, 1))
+
+  def sample_batches(
+    self,
+    sequence_length: int,
+    batch_size: int,
+    num_batches: int,
+    *,
+    fields: tuple[str, ...] | None = None,
+  ) -> Iterator[TensorDict]:
+    """Draw independent batches from the current buffer without rescanning valid starts.
+
+    Consume the batches before inserting new data. Optional fields limit the
+    replay gathers to the tensors the caller uses.
+    """
     L, B, E, T = sequence_length, batch_size, self.num_envs, self.buffer_size
     dev, n = self.device, self.num_transitions
     if L > T:
@@ -111,11 +126,23 @@ class ReplayBuffer:
     )
     valid = (c[:, L - 1 : L - 1 + T] == c[:, :T]) & (ages + L - 1 < n)
     csum = valid.cumsum(dim=1, dtype=torch.long)
-    total = csum[:, -1]
-    if not (total > 0).any():
+    total = csum[:, -1].clone()
+    weights = (total > 0).float()
+    if not weights.any():
       raise RuntimeError(f"no valid sequences L={L} n={n}")
-    env_idx = torch.multinomial((total > 0).float(), B, replacement=True)
-    u = (torch.rand(B, device=dev) * total[env_idx].float()).long()
-    age_start = torch.searchsorted(csum[env_idx], u[:, None], right=True).squeeze(-1)
-    storage_idx = (base + age_start[:, None] + torch.arange(L, device=dev)) % T
-    return self._storage[env_idx[:, None], storage_idx]
+
+    # Give each row its own sorted range so queries can search a single prefix
+    # table without gathering B copies of length-T rows for each batch.
+    offsets = torch.arange(E, device=dev) * (T + 1)
+    sorted_starts = csum.add_(offsets[:, None]).flatten()
+    window_offsets = torch.arange(L, device=dev)
+    storage = self._storage if fields is None else self._storage.select(*fields)
+    for _ in range(num_batches):
+      env_idx = torch.multinomial(weights, B, replacement=True)
+      u = (torch.rand(B, device=dev) * total[env_idx].float()).long()
+      age_start = (
+        torch.searchsorted(sorted_starts, offsets[env_idx] + u, right=True)
+        - env_idx * T
+      )
+      storage_idx = (base + age_start[:, None] + window_offsets) % T
+      yield storage[env_idx[:, None], storage_idx]

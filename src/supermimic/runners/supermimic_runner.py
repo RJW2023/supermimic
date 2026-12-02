@@ -6,6 +6,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 
 import torch
@@ -72,6 +73,8 @@ ActorCriticCfg = Annotated[
 @dataclass
 class SuperMimicRunnerCfg(BaseRunnerCfg):
   max_iterations: int = 1000000
+  save_interval: int = 20_000
+  """Number of logged steps between checkpoint snapshots."""
   replay_ratio: int = 16
   latent_dim: int = 32
   actor_hidden_dims: tuple[int, ...] = (2048, 1024, 512, 256)
@@ -462,7 +465,14 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
     timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     root = Path(os.environ.get("SUPERMIMIC_LOG_ROOT", "logs"))
     log_dir = root.joinpath(self.task_id, *extra_parts, timestamp)
-    log_dir.mkdir(parents=True, exist_ok=True)
+    suffix = 1
+    while True:
+      try:
+        log_dir.mkdir(parents=True)
+        break
+      except FileExistsError:
+        suffix += 1
+        log_dir = log_dir.with_name(f"{timestamp}-{suffix}")
     print(f"[INFO] Logging to {log_dir}")
     return log_dir
 
@@ -666,7 +676,42 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
     for actor_td in actor_inputs:
       self.policy_learner.actor.update_normalization(actor_td)
 
+  def release_update_graphs(self) -> None:
+    """Destroy CUDA graphs while their NCCL communicator is still active."""
+    self.policy_learner._captured_update.close()
+    self.world_model_learner._captured_update.close()
+
+  def _save_checkpoint(self, checkpoint_dir: Path) -> list[str]:
+    assert wandb.run is not None  # _init_wandb ran before the loop
+    with TemporaryDirectory(prefix=".checkpoint-", dir=checkpoint_dir.parent) as tmp:
+      staging = Path(tmp)
+      files = ["world_model.pt", "actor.pt"]
+      torch.save(self._wm.bundle(), staging / "world_model.pt")
+      torch.save(self.policy_learner.actor.state_dict(), staging / "actor.pt")
+      critic = getattr(self.policy_learner, "critic", None)
+      if critic is not None:
+        torch.save(critic.state_dict(), staging / "critic.pt")
+        files.append("critic.pt")
+      # Skip ONNX export on huge datasets.
+      if (
+        self._representation.actor_obs_mode == "proprio"
+        and self.motion.time_step_total <= 15_000
+      ):
+        onnx_files = export_actor_as_onnx(
+          actor=self.policy_learner.actor,
+          env=self.env.unwrapped,
+          path=str(staging),
+          run_name=wandb.run.name,
+          term_widths=self._representation.proprio_term_widths(self._num_actions),
+        )
+        files.extend(Path(path).name for path in onnx_files)
+      staging.rename(checkpoint_dir)
+    print(f"[INFO] Saved checkpoint: {checkpoint_dir}")
+    return [str(checkpoint_dir / name) for name in files]
+
   def run(self) -> None:
+    if self.cfg.log_interval <= 0 or self.cfg.save_interval <= 0:
+      raise ValueError("log_interval and save_interval must be positive")
     log_dir = self._create_log_dir() if is_primary() else None
     if log_dir is not None:
       self._init_wandb(log_dir)
@@ -689,7 +734,8 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
     wm_learn_time = 0.0
     policy_learn_time = 0.0
     loss_dict: dict[str, torch.Tensor] = {}
-    log_count = 0
+    last_step = self.cfg.max_iterations - 1
+    last_log_step = last_step // self.cfg.log_interval
     uploader = ThreadPoolExecutor(max_workers=1)
     upload: Future | None = None
 
@@ -700,9 +746,11 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
         if self.replay_buffer.num_transitions < self.cfg.wm.horizon:
           continue
 
-        data = (
-          self.replay_buffer.sample(self.cfg.wm.horizon, self.cfg.wm.batch_size)
-          for _ in range(self.cfg.wm.num_batches)
+        data = self.replay_buffer.sample_batches(
+          self.cfg.wm.horizon,
+          self.cfg.wm.batch_size,
+          self.cfg.wm.num_batches,
+          fields=("state", "action", "sim_ctx"),
         )
 
         start_wm_time = time.time()
@@ -716,55 +764,37 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
         loss_dict.update(wm_logs)
         loss_dict.update(policy_logs)
 
-      if step % self.cfg.log_interval == 0:
-        elapsed_time = time.time() - start_time
-        total_train_time = wm_learn_time + policy_learn_time
-        collect_time = elapsed_time - total_train_time
+      log_step, offset = divmod(step, self.cfg.log_interval)
+      final_step = step == last_step
+      # Emit the last log step after the final update so it matches the snapshot.
+      if not final_step and (offset != 0 or log_step == last_log_step):
+        continue
 
-        self.logger.log(
-          it=log_count,
-          total_it=self.cfg.max_iterations // self.cfg.log_interval,
-          collect_time=collect_time,
-          wm_learn_time=wm_learn_time,
-          policy_learn_time=policy_learn_time,
-          loss_dict=loss_dict,
-          num_collected_steps=num_collected_steps,
-        )
+      elapsed_time = time.time() - start_time
+      total_train_time = wm_learn_time + policy_learn_time
+      collect_time = elapsed_time - total_train_time
+      self.logger.log(
+        it=log_step,
+        total_it=last_log_step + 1,
+        collect_time=collect_time,
+        wm_learn_time=wm_learn_time,
+        policy_learn_time=policy_learn_time,
+        loss_dict=loss_dict,
+        num_collected_steps=num_collected_steps,
+      )
+      start_time = time.time()
+      wm_learn_time = 0.0
+      policy_learn_time = 0.0
+      num_collected_steps = 0
 
-        log_count += 1
-        start_time = time.time()
-        wm_learn_time = 0
-        policy_learn_time = 0
-        num_collected_steps = 0
-
-      if log_dir is not None and step % self.cfg.save_interval == 0:
-        assert wandb.run is not None  # _init_wandb ran before the loop
-        # The previous version must be logged before its files are overwritten.
+      save_checkpoint = final_step or (
+        log_step > 0 and log_step % self.cfg.save_interval == 0
+      )
+      if log_dir is not None and save_checkpoint:
         if upload is not None:
           upload.result()
-        world_model_path = str(log_dir / "world_model.pt")
-        actor_path = str(log_dir / "actor.pt")
-        torch.save(self._wm.bundle(), world_model_path)
-        torch.save(self.policy_learner.actor.state_dict(), actor_path)
-        checkpoint_files = [world_model_path, actor_path]
-        critic = getattr(self.policy_learner, "critic", None)
-        if critic is not None:
-          critic_path = str(log_dir / "critic.pt")
-          torch.save(critic.state_dict(), critic_path)
-          checkpoint_files.append(critic_path)
-        # Skip ONNX export on huge datasets.
-        if (
-          self._representation.actor_obs_mode == "proprio"
-          and self.motion.time_step_total <= 15_000
-        ):
-          checkpoint_files += export_actor_as_onnx(
-            actor=self.policy_learner.actor,
-            env=self.env.unwrapped,
-            path=str(log_dir),
-            run_name=wandb.run.name,
-            term_widths=self._representation.proprio_term_widths(self._num_actions),
-          )
-        upload = uploader.submit(log_model_artifact, checkpoint_files)
+        files = self._save_checkpoint(log_dir / f"step_{log_step}")
+        upload = uploader.submit(log_model_artifact, files)
 
     uploader.shutdown()
     self._cleanup()
