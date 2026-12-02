@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import cast
 
 import mjlab.envs.mdp as mdp
@@ -20,6 +21,8 @@ from supermimic.representations import (
   motion_anchor_window,
   motion_goal_window,
 )
+from supermimic.utils.g1_dds_bridge import G1_JOINTS
+from supermimic.utils.sonic_idle_policy import SONIC_KD, SONIC_KP
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
 
@@ -224,9 +227,39 @@ def body_mass_and_inertia(
   env.sim.model.body_inertia[env_grid, entity_grid] = def_inertia * scale.unsqueeze(-1)
 
 
+def _align_hip_pitch_pd(cfg: ManagerBasedRlEnvCfg) -> None:
+  """Align G1 thigh (hip_pitch) PD gains with SONIC policy_parameters.hpp."""
+  robot = cfg.scene.entities["robot"]
+  assert robot.articulation is not None
+  hip_pitch_target = ".*_hip_pitch_joint"
+  hip_pitch_idx = G1_JOINTS.index("left_hip_pitch_joint")
+  hp_kp = SONIC_KP[hip_pitch_idx]
+  hp_kd = SONIC_KD[hip_pitch_idx]
+  updated = []
+  for actuator in robot.articulation.actuators:
+    if hip_pitch_target not in actuator.target_names_expr:
+      updated.append(actuator)
+      continue
+    other_targets = tuple(
+      target for target in actuator.target_names_expr if target != hip_pitch_target
+    )
+    if other_targets:
+      updated.append(replace(actuator, target_names_expr=other_targets))
+    updated.append(
+      replace(
+        actuator,
+        target_names_expr=(hip_pitch_target,),
+        stiffness=hp_kp,
+        damping=hp_kd,
+      )
+    )
+  robot.articulation = replace(robot.articulation, actuators=tuple(updated))
+
+
 def gencoord_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   """Create generalized-coordinate world model environment configuration based on G1 tracking."""
   cfg = unitree_g1_flat_tracking_env_cfg(play=play)
+  _align_hip_pitch_pd(cfg)
 
   cfg.commands["motion"].anchor_body_name = "pelvis"
 

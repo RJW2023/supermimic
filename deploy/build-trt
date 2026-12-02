@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Compile the TensorRT 10 + CUDA Graph shared library for real G1 GPU inference.
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+src="$root/src/supermimic/utils/trt_runner.cpp"
+out_dir="$root/.runtime"
+out="$out_dir/libsupermimic_trt.so"
+
+cuda_root=${CUDA_HOME:-/usr/local/cuda}
+if [[ ! -f "$cuda_root/include/cuda_runtime.h" ]]; then
+  echo "CUDA headers not found at $cuda_root/include/cuda_runtime.h" >&2
+  exit 1
+fi
+
+arch=$(uname -m)
+trt_inc=""
+for candidate in \
+  "${TensorRT_ROOT:-}/include" \
+  "/usr/include/${arch}-linux-gnu" \
+  "/usr/include"; do
+  if [[ -n "$candidate" && -f "$candidate/NvInfer.h" ]]; then
+    trt_inc="$candidate"
+    break
+  fi
+done
+if [[ -z "$trt_inc" ]]; then
+  echo "TensorRT NvInfer.h not found (checked TensorRT_ROOT and /usr/include)" >&2
+  exit 1
+fi
+
+trt_lib_args=()
+for candidate in \
+  "${TensorRT_ROOT:-}/lib" \
+  "/usr/lib/${arch}-linux-gnu" \
+  "/usr/lib"; do
+  if [[ -n "$candidate" && -d "$candidate" ]]; then
+    trt_lib_args+=(-L"$candidate")
+  fi
+done
+
+cuda_lib=""
+for candidate in "$cuda_root/targets/${arch}-linux/lib" "$cuda_root/lib64" "$cuda_root/lib"; do
+  if [[ -d "$candidate" ]]; then
+    cuda_lib="$candidate"
+    break
+  fi
+done
+if [[ -z "$cuda_lib" ]]; then
+  echo "CUDA library directory not found under $cuda_root" >&2
+  exit 1
+fi
+
+cxx=${CXX:-g++}
+mkdir -p "$out_dir"
+tmp="$out.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+
+echo "[build-trt] Compiling $src -> $out"
+"$cxx" -O3 -std=c++17 -shared -fPIC \
+  -I"$cuda_root/include" \
+  -I"$trt_inc" \
+  "$src" \
+  -L"$cuda_lib" -Wl,-rpath,"$cuda_lib" \
+  "${trt_lib_args[@]}" \
+  -lnvinfer -lnvonnxparser -lcudart \
+  -o "$tmp"
+
+mv -f "$tmp" "$out"
+echo "[build-trt] Built $out"

@@ -17,6 +17,9 @@ dependencies = [
     "viser>=1.0.24",
 ]
 
+[project.optional-dependencies]
+pico = ["msgpack>=1", "onnxruntime", "pyyaml", "pyzmq>=26"]
+
 [tool.uv.sources]
 mjlab = { path = "../mjlab_research", editable = true }
 

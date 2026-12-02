@@ -91,7 +91,7 @@ def benchmark(cfg: BenchmarkConfig) -> None:
       policy = None
       if cfg.use_policy:
         assert policy_state_dict is not None  # use_policy gated the load above
-        policy = build_actor(runner_cfg, wm, device)
+        policy = build_actor(runner_cfg, wm, device, training=False)
         policy.set_slot_mix({"motion": 1.0})
         policy.load_state_dict(policy_state_dict)
         policy.eval()

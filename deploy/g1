@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+sdk="$root/.runtime/teleop/bin/python"
+streamer_ip=${PICO_HOST:-192.168.123.222}
+robot_ip=${G1_HOST:-192.168.123.164}
+export PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}"
+
+resolve_real_env() {
+  sonic=${SONIC_ROOT:-"$HOME/GR00T-WholeBodyControl"}
+  export CYCLONEDDS_HOME=${CYCLONEDDS_HOME:-"$HOME/cyclonedds/install"}
+  export LD_LIBRARY_PATH="$CYCLONEDDS_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  nic=${G1_INTERFACE:-$(ip -o -4 addr show up | awk '$4 ~ /^192\.168\.123\./ {print $2}')}
+  if [[ -z "$nic" || "$nic" == *$'\n'* || "$nic" == lo || ! -d "/sys/class/net/$nic" ]]; then
+    echo 'Set G1_INTERFACE to the robot-facing Ethernet interface.' >&2
+    exit 2
+  fi
+}
+
+run_replay() {
+  local encoder=$1
+  shift
+  resolve_real_env
+  motion_args=(--motion-file "$root/datasets/bones-seed-cci-smoke")
+  has_checkpoint=0
+  has_clip=0
+  pass_args=()
+  args=("$@")
+  for ((i = 0; i < ${#args[@]}; i++)); do
+    arg="${args[$i]}"
+    if [[ "$arg" == "--motion-file" || "$arg" == --motion-file=* ]]; then
+      motion_args=()
+      pass_args+=("$arg")
+    elif [[ "$arg" == "--checkpoint" || "$arg" == --checkpoint=* || "$arg" == "--smpl-checkpoint" || "$arg" == --smpl-checkpoint=* ]]; then
+      has_checkpoint=1
+      pass_args+=("$arg")
+    elif [[ "$arg" == "--clip" || "$arg" == --clip=* ]]; then
+      has_clip=1
+      pass_args+=("$arg")
+    elif [[ "$arg" == "--encoder" && $((i + 1)) -lt ${#args[@]} ]]; then
+      encoder="${args[$((i + 1))]}"
+      i=$((i + 1))
+    elif [[ "$arg" == --encoder=* ]]; then
+      encoder="${arg#--encoder=}"
+    elif [[ "$arg" != -* && "$has_clip" -eq 0 && ( $i -eq 0 || "${args[$((i - 1))]}" != -* ) ]]; then
+      has_clip=1
+      pass_args+=(--clip "$arg")
+    else
+      pass_args+=("$arg")
+    fi
+  done
+  if [[ "$encoder" == "g1" ]]; then
+    default_ckpt="$root/checkpoints/acp-official-g1/logs/SuperMimic-GenCoord-G1/2026-11-27_19-49-36/step_60000"
+  else
+    default_ckpt="$root/checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-27_19-49-34/step_60000"
+  fi
+  ckpt_args=()
+  if [[ "$has_checkpoint" -eq 0 ]]; then
+    ckpt_args=(--checkpoint "$default_ckpt")
+  fi
+  exec "$root/.venv/bin/python" -u -m supermimic.scripts.deploy_pico \
+    --sonic-root "$sonic" --encoder "$encoder" "${ckpt_args[@]}" \
+    --backend trt \
+    "${motion_args[@]}" "${pass_args[@]}" \
+    --target real --sdk-python "$sdk" --interface "$nic"
+}
+
+case "${1:-}" in
+  control)
+    shift
+    resolve_real_env
+    smpl_checkpoint="$root/checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-20_14-48-20"
+    exec "$root/.venv/bin/python" -u -m supermimic.scripts.deploy_pico \
+      --sonic-root "$sonic" --smpl-checkpoint "$smpl_checkpoint" \
+      --backend trt \
+      --pico-endpoint "tcp://$streamer_ip:5556" --feedback-bind "tcp://$robot_ip:5557" "$@" \
+      --target real --sdk-python "$sdk" --interface "$nic"
+    ;;
+  replay)
+    shift
+    run_replay smpl "$@"
+    ;;
+  replay-g1)
+    shift
+    run_replay g1 "$@"
+    ;;
+  build-trt)
+    shift
+    exec "$root/deploy/build-trt" "$@"
+    ;;
+  pico)
+    shift
+    sonic=${SONIC_ROOT:-"$HOME/reprod/SONIC/GR00T-WholeBodyControl"}
+    exec "$sonic/.venv_teleop/bin/python" -u -m supermimic.scripts.pico_publisher \
+      --sonic-root "$sonic" --bind "tcp://$streamer_ip:5556" \
+      --feedback-endpoint "tcp://$robot_ip:5557" "$@"
+    ;;
+  *)
+    echo "Usage: $0 {control|replay|replay-g1|build-trt|pico} [options]" >&2
+    exit 2
+    ;;
+esac
