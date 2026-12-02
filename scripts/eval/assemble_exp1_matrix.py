@@ -115,7 +115,7 @@ def main():
   context, ori = release["sim_ctx_dim"], release["smpl_ori_mode"]
   if context not in (33, 36) or ori not in ("3d", "yaw"):
     raise ValueError("Unsupported joint configuration")
-  formal, sensitivity, categories = [], [], []
+  formal, sensitivity, categories = {}, [], []
   datasets, ids = {}, {}
   for tag, v1_folder, joint_folder in (
     ("smoke", args.smoke_v1, args.smoke_joint),
@@ -134,12 +134,13 @@ def main():
       raise ValueError(f"Reference lengths or categories differ within {tag}")
     datasets[tag] = {}
     ids[tag] = len(clips)
+    formal[tag] = []
     for label, (rows, run) in cases.items():
       if label == SENSITIVITY:
         sensitivity.extend(rows)
         continue
       data = [dict(row, label=label) for row in rows]
-      formal.extend(data)
+      formal[tag].extend(data)
       categories.extend(aggregate(tag, label, data))
       datasets[tag][label] = dict(
         **describe(data),
@@ -148,28 +149,35 @@ def main():
         source_label=run["label"],
       )
 
-  if len(formal) != 4 * sum(ids.values()) or len(sensitivity) != sum(ids.values()):
+  if len(sensitivity) != sum(ids.values()) or any(
+    len(formal[tag]) != 4 * count for tag, count in ids.items()
+  ):
     raise RuntimeError("Formal primary or separate sensitivity coverage is incomplete")
+  primary_rows = sum(len(rows) for rows in formal.values())
   args.out.mkdir(parents=True, exist_ok=False)
-  write_csv(args.out / "exp1_formal_per_clip.csv", formal)
-  write_csv(args.out / "exp1_formal_category_breakdown.csv", categories)
+  for tag, rows in formal.items():
+    write_csv(args.out / f"exp1_{tag}_per_clip.csv", rows)
+  write_csv(args.out / "exp1_category_breakdown.csv", categories)
   write_csv(args.out / "exp1_smpl_3d_sensitivity.csv", sensitivity)
   artifacts = {
-    p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in args.out.glob("*.csv")
+    p.name: hashlib.sha256(p.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    for p in sorted(args.out.glob("*.csv"))
   }
   report = dict(
     release=release,
     clip_counts=ids,
-    primary_rows=len(formal),
+    primary_rows=primary_rows,
     sensitivity_rows=len(sensitivity),
     statuses=datasets,
+    error_aggregation="unweighted mean of per-clip metrics over clips with measured steps",
+    artifact_sha256_line_endings="LF",
     artifact_sha256=artifacts,
   )
-  (args.out / "exp1_formal_summary.json").write_text(
+  (args.out / "exp1_summary.json").write_text(
     json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8"
   )
   print(
-    f"EXP1_FORMAL_VERIFIED primary_rows={len(formal)} sensitivity_rows={len(sensitivity)}"
+    f"EXP1_FORMAL_VERIFIED primary_rows={primary_rows} sensitivity_rows={len(sensitivity)}"
   )
 
 
