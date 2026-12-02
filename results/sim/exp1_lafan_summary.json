@@ -1,0 +1,112 @@
+{
+  "dataset": "lafan",
+  "unique_clips": 38,
+  "error_aggregation": "unweighted mean of per-clip metrics over clips with measured steps",
+  "conditions": {
+    "g1-only": {
+      "clips": 38,
+      "completed_clips": 22,
+      "completion_rate": 0.5789473684210527,
+      "mean_norm_length": 0.8087828589125824,
+      "scored_clips": 38,
+      "scored_steps": 350695,
+      "global_mpbpe_mm": 2183.7373985695012,
+      "local_mpbpe_mm": 35.57310362729051,
+      "body_ori_err_rad": 0.16670665255282208,
+      "mpjae_rad": 0.09469101893259857,
+      "mean_tracking_reward": 0.07855942061778534,
+      "statuses": {
+        "native_termination": 16,
+        "complete": 22
+      },
+      "run": {
+        "label": "g1-only",
+        "encoder": "motion",
+        "checkpoint": "/mnt/afs/260010076/supermimic-rl-project/checkpoints/acp-official-g1/logs/SuperMimic-GenCoord-G1/2026-11-27_19-49-36/step_60000",
+        "motion_file": "/mnt/afs/260010076/supermimic-rl-project/lafan1-exp1-20261203-a/datasets/lafan1-eval-paired",
+        "dataset": "lafan",
+        "device": "NVIDIA H100 80GB HBM3",
+        "seed": 42,
+        "sim_ctx_dim": 33,
+        "smpl_ori_mode": null,
+        "physics_dt_s": 0.005,
+        "control_dt_s": 0.02,
+        "history_length": 10,
+        "reference_window": "offline_forward_window_clamped_to_clip",
+        "reward": "native per-control-step reward, scaled by dt",
+        "position_metrics": "world positions and positions in each pose's pelvis frame",
+        "requested_clips": 38
+      }
+    },
+    "smpl-only-yaw": {
+      "clips": 38,
+      "completed_clips": 25,
+      "completion_rate": 0.6578947368421053,
+      "mean_norm_length": 0.800431423299387,
+      "scored_clips": 38,
+      "scored_steps": 351041,
+      "global_mpbpe_mm": 5261.790577720755,
+      "local_mpbpe_mm": 70.51975148523785,
+      "body_ori_err_rad": 0.549367408076241,
+      "mpjae_rad": 0.32357020307380896,
+      "mean_tracking_reward": 0.05298445153956818,
+      "statuses": {
+        "native_termination": 13,
+        "complete": 25
+      },
+      "run": {
+        "label": "smpl-only-yaw",
+        "encoder": "smpl",
+        "checkpoint": "/mnt/afs/260010076/supermimic-rl-project/checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-27_19-49-34/step_60000",
+        "motion_file": "/mnt/afs/260010076/supermimic-rl-project/lafan1-exp1-20261203-a/datasets/lafan1-eval-paired",
+        "dataset": "lafan",
+        "device": "NVIDIA H100 80GB HBM3",
+        "seed": 42,
+        "sim_ctx_dim": 33,
+        "smpl_ori_mode": "yaw",
+        "physics_dt_s": 0.005,
+        "control_dt_s": 0.02,
+        "history_length": 10,
+        "reference_window": "offline_forward_window_clamped_to_clip",
+        "reward": "native per-control-step reward, scaled by dt",
+        "position_metrics": "world positions and positions in each pose's pelvis frame",
+        "requested_clips": 38
+      }
+    },
+    "smpl-only-3d": {
+      "clips": 38,
+      "completed_clips": 25,
+      "completion_rate": 0.6578947368421053,
+      "mean_norm_length": 0.8013674000711631,
+      "scored_clips": 38,
+      "scored_steps": 351531,
+      "global_mpbpe_mm": 5003.826719010709,
+      "local_mpbpe_mm": 70.2777470935791,
+      "body_ori_err_rad": 0.5562794034127028,
+      "mpjae_rad": 0.32438143213445786,
+      "mean_tracking_reward": 0.05289079497163997,
+      "statuses": {
+        "native_termination": 13,
+        "complete": 25
+      },
+      "run": {
+        "label": "smpl-only-3d",
+        "encoder": "smpl",
+        "checkpoint": "/mnt/afs/260010076/supermimic-rl-project/checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-27_19-49-34/step_60000",
+        "motion_file": "/mnt/afs/260010076/supermimic-rl-project/lafan1-exp1-20261203-a/datasets/lafan1-eval-paired",
+        "dataset": "lafan",
+        "device": "NVIDIA H100 80GB HBM3",
+        "seed": 42,
+        "sim_ctx_dim": 33,
+        "smpl_ori_mode": "3d",
+        "physics_dt_s": 0.005,
+        "control_dt_s": 0.02,
+        "history_length": 10,
+        "reference_window": "offline_forward_window_clamped_to_clip",
+        "reward": "native per-control-step reward, scaled by dt",
+        "position_metrics": "world positions and positions in each pose's pelvis frame",
+        "requested_clips": 38
+      }
+    }
+  }
+}

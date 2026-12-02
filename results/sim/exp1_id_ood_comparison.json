@@ -1,0 +1,566 @@
+{
+  "stage": "v1",
+  "control_hz": 50,
+  "rows": {
+    "smoke": 273,
+    "lafan": 114
+  },
+  "archive_sha256": {
+    "smoke": "45b6213cfbb68b3f01296e04f3a49fcf05dc66319fd522c934d1bfe83dfbeb20",
+    "lafan": "d0a57c2414757a61214512ef65ea3457409c4251bb2f72472bf214e1ba4dcb64"
+  },
+  "per_clip_sha256": {
+    "smoke": "986341498e4a499679060f3ccb5595ba566c8d8fae239b7646ff3110cd9344e9",
+    "lafan": "a1f4f53f794d3ff1d6d5c53875a7649931c9a1c2797c1908876604e2549db3fd"
+  },
+  "per_clip_sha256_scope": "Original archived CSV bytes, before Git newline normalization",
+  "delta_definition": "OOD minus ID; raw fractions for rates",
+  "survival_at_4s": "comparison restricted to clips with at least 200 source transitions",
+  "cloud_local_numeric_probe": {
+    "joint_pos.npy": {
+      "samples": 98,
+      "different": 0,
+      "max_absolute_difference": 0.0
+    },
+    "joint_vel.npy": {
+      "samples": 98,
+      "different": 0,
+      "max_absolute_difference": 0.0
+    },
+    "motion_ends.npy": {
+      "samples": 38,
+      "different": 0,
+      "max_absolute_difference": 0
+    },
+    "root_ang_vel_w.npy": {
+      "samples": 98,
+      "different": 0,
+      "max_absolute_difference": 0.0
+    },
+    "root_lin_vel_w.npy": {
+      "samples": 98,
+      "different": 0,
+      "max_absolute_difference": 0.0
+    },
+    "root_pos_w.npy": {
+      "samples": 98,
+      "different": 0,
+      "max_absolute_difference": 0.0
+    },
+    "root_quat_w.npy": {
+      "samples": 98,
+      "different": 0,
+      "max_absolute_difference": 0.0
+    },
+    "smpl_frames.npy": {
+      "samples": 98,
+      "different": 0,
+      "max_absolute_difference": 0.0
+    }
+  },
+  "conditions": {
+    "g1-only": {
+      "ID": {
+        "n": 91,
+        "completed": 90,
+        "total_seconds_median": 6.26,
+        "total_seconds_min": 1.88,
+        "total_seconds_max": 33.16,
+        "eligible_4s": 71,
+        "survived_4s": 71,
+        "completion": 0.989010989010989,
+        "norm_length": 0.9945807617040494,
+        "global_mpbpe_mm": 241.4278400733661,
+        "local_mpbpe_mm": 29.968400022210957,
+        "body_ori_err_rad": 0.12056459846111461,
+        "mpjae_rad": 0.07589776523331491,
+        "mean_tracking_reward": 0.08793543315556256,
+        "status_counts": {
+          "complete": 90,
+          "native_termination": 1
+        },
+        "truncated": [
+          {
+            "clip": "high_jump_R_001__A362_M",
+            "status": "native_termination",
+            "survived_seconds": 1.48,
+            "reference_seconds": 2.92,
+            "mean_global_mpbpe_mm": 94.24814338366191
+          }
+        ],
+        "median_global_mpbpe_mm": 162.6092087446872,
+        "median_local_mpbpe_mm": 27.60819718889568
+      },
+      "OOD": {
+        "n": 38,
+        "completed": 22,
+        "total_seconds_median": 241.29,
+        "total_seconds_min": 102.16,
+        "total_seconds_max": 273.1,
+        "eligible_4s": 38,
+        "survived_4s": 38,
+        "completion": 0.5789473684210527,
+        "norm_length": 0.8087828589125824,
+        "global_mpbpe_mm": 2183.7373985695012,
+        "local_mpbpe_mm": 35.57310362729051,
+        "body_ori_err_rad": 0.1667066525528221,
+        "mpjae_rad": 0.09469101893259857,
+        "mean_tracking_reward": 0.07855942061778534,
+        "status_counts": {
+          "native_termination": 16,
+          "complete": 22
+        },
+        "truncated": [
+          {
+            "clip": "dance1_subject1",
+            "status": "native_termination",
+            "survived_seconds": 106.92,
+            "reference_seconds": 131.46,
+            "mean_global_mpbpe_mm": 3727.8815168962988
+          },
+          {
+            "clip": "dance2_subject1",
+            "status": "native_termination",
+            "survived_seconds": 194.08,
+            "reference_seconds": 225.66,
+            "mean_global_mpbpe_mm": 1552.25885833414
+          },
+          {
+            "clip": "dance2_subject4",
+            "status": "native_termination",
+            "survived_seconds": 59.58,
+            "reference_seconds": 225.66,
+            "mean_global_mpbpe_mm": 383.1326584515155
+          },
+          {
+            "clip": "fallAndGetUp1_subject1",
+            "status": "native_termination",
+            "survived_seconds": 30.16,
+            "reference_seconds": 168.2,
+            "mean_global_mpbpe_mm": 1003.1872689283155
+          },
+          {
+            "clip": "fallAndGetUp1_subject5",
+            "status": "native_termination",
+            "survived_seconds": 25.92,
+            "reference_seconds": 168.2,
+            "mean_global_mpbpe_mm": 2469.862222662501
+          },
+          {
+            "clip": "fallAndGetUp2_subject2",
+            "status": "native_termination",
+            "survived_seconds": 70.9,
+            "reference_seconds": 163.9,
+            "mean_global_mpbpe_mm": 915.5073036181343
+          },
+          {
+            "clip": "fallAndGetUp2_subject3",
+            "status": "native_termination",
+            "survived_seconds": 21.68,
+            "reference_seconds": 163.9,
+            "mean_global_mpbpe_mm": 1359.97639605988
+          },
+          {
+            "clip": "fallAndGetUp3_subject1",
+            "status": "native_termination",
+            "survived_seconds": 18.28,
+            "reference_seconds": 102.16,
+            "mean_global_mpbpe_mm": 916.1861641618073
+          },
+          {
+            "clip": "fight1_subject3",
+            "status": "native_termination",
+            "survived_seconds": 195.84,
+            "reference_seconds": 244.86,
+            "mean_global_mpbpe_mm": 1222.559337171753
+          },
+          {
+            "clip": "jumps1_subject2",
+            "status": "native_termination",
+            "survived_seconds": 199.96,
+            "reference_seconds": 244.42,
+            "mean_global_mpbpe_mm": 3988.715376846885
+          },
+          {
+            "clip": "run1_subject5",
+            "status": "native_termination",
+            "survived_seconds": 61.84,
+            "reference_seconds": 237.8,
+            "mean_global_mpbpe_mm": 608.7876085769464
+          },
+          {
+            "clip": "run2_subject4",
+            "status": "native_termination",
+            "survived_seconds": 203.22,
+            "reference_seconds": 244.8,
+            "mean_global_mpbpe_mm": 2252.0729878745524
+          },
+          {
+            "clip": "sprint1_subject2",
+            "status": "native_termination",
+            "survived_seconds": 217.42,
+            "reference_seconds": 273.1,
+            "mean_global_mpbpe_mm": 3717.768293844263
+          },
+          {
+            "clip": "sprint1_subject4",
+            "status": "native_termination",
+            "survived_seconds": 152.54,
+            "reference_seconds": 273.1,
+            "mean_global_mpbpe_mm": 4032.412383172952
+          },
+          {
+            "clip": "walk3_subject1",
+            "status": "native_termination",
+            "survived_seconds": 195.66,
+            "reference_seconds": 246.6,
+            "mean_global_mpbpe_mm": 1317.2731713230799
+          },
+          {
+            "clip": "walk3_subject4",
+            "status": "native_termination",
+            "survived_seconds": 212.8,
+            "reference_seconds": 246.6,
+            "mean_global_mpbpe_mm": 1413.9532596008544
+          }
+        ],
+        "median_global_mpbpe_mm": 1483.1060589674971,
+        "median_local_mpbpe_mm": 32.384224515857824
+      },
+      "OOD_minus_ID": {
+        "completion": -0.4100636205899364,
+        "norm_length": -0.18579790279146702,
+        "global_mpbpe_mm": 1942.3095584961352,
+        "local_mpbpe_mm": 5.60470360507955,
+        "body_ori_err_rad": 0.04614205409170749,
+        "mpjae_rad": 0.018793253699283655,
+        "mean_tracking_reward": -0.009376012537777215,
+        "survival_at_4s": 0.0
+      },
+      "aggregation": "primary"
+    },
+    "smpl-only-yaw": {
+      "ID": {
+        "n": 91,
+        "completed": 91,
+        "total_seconds_median": 6.26,
+        "total_seconds_min": 1.88,
+        "total_seconds_max": 33.16,
+        "eligible_4s": 71,
+        "survived_4s": 71,
+        "completion": 1.0,
+        "norm_length": 1.0,
+        "global_mpbpe_mm": 171.98817224976634,
+        "local_mpbpe_mm": 28.9945523655336,
+        "body_ori_err_rad": 0.13598498866465364,
+        "mpjae_rad": 0.08199184729603569,
+        "mean_tracking_reward": 0.08811020440736712,
+        "status_counts": {
+          "complete": 91
+        },
+        "truncated": [],
+        "median_global_mpbpe_mm": 111.94471913647939,
+        "median_local_mpbpe_mm": 26.452463954621038
+      },
+      "OOD": {
+        "n": 38,
+        "completed": 25,
+        "total_seconds_median": 241.29,
+        "total_seconds_min": 102.16,
+        "total_seconds_max": 273.1,
+        "eligible_4s": 38,
+        "survived_4s": 38,
+        "completion": 0.6578947368421053,
+        "norm_length": 0.800431423299387,
+        "global_mpbpe_mm": 5261.790577720755,
+        "local_mpbpe_mm": 70.51975148523785,
+        "body_ori_err_rad": 0.5493674080762411,
+        "mpjae_rad": 0.323570203073809,
+        "mean_tracking_reward": 0.05298445153956817,
+        "status_counts": {
+          "native_termination": 13,
+          "complete": 25
+        },
+        "truncated": [
+          {
+            "clip": "dance1_subject1",
+            "status": "native_termination",
+            "survived_seconds": 106.74,
+            "reference_seconds": 131.46,
+            "mean_global_mpbpe_mm": 7366.916769431119
+          },
+          {
+            "clip": "dance2_subject1",
+            "status": "native_termination",
+            "survived_seconds": 193.9,
+            "reference_seconds": 225.66,
+            "mean_global_mpbpe_mm": 6349.526315002109
+          },
+          {
+            "clip": "dance2_subject4",
+            "status": "native_termination",
+            "survived_seconds": 58.8,
+            "reference_seconds": 225.66,
+            "mean_global_mpbpe_mm": 3709.5636922012013
+          },
+          {
+            "clip": "fallAndGetUp1_subject1",
+            "status": "native_termination",
+            "survived_seconds": 5.8,
+            "reference_seconds": 168.2,
+            "mean_global_mpbpe_mm": 153.72710733315378
+          },
+          {
+            "clip": "fallAndGetUp1_subject5",
+            "status": "native_termination",
+            "survived_seconds": 7.5,
+            "reference_seconds": 168.2,
+            "mean_global_mpbpe_mm": 358.48456295627227
+          },
+          {
+            "clip": "fallAndGetUp2_subject2",
+            "status": "native_termination",
+            "survived_seconds": 6.36,
+            "reference_seconds": 163.9,
+            "mean_global_mpbpe_mm": 186.14803401355084
+          },
+          {
+            "clip": "fallAndGetUp2_subject3",
+            "status": "native_termination",
+            "survived_seconds": 6.04,
+            "reference_seconds": 163.9,
+            "mean_global_mpbpe_mm": 407.9134055694731
+          },
+          {
+            "clip": "fallAndGetUp3_subject1",
+            "status": "native_termination",
+            "survived_seconds": 9.14,
+            "reference_seconds": 102.16,
+            "mean_global_mpbpe_mm": 520.7380430635927
+          },
+          {
+            "clip": "fight1_subject3",
+            "status": "native_termination",
+            "survived_seconds": 195.68,
+            "reference_seconds": 244.86,
+            "mean_global_mpbpe_mm": 6370.091710372159
+          },
+          {
+            "clip": "fightAndSports1_subject4",
+            "status": "native_termination",
+            "survived_seconds": 29.52,
+            "reference_seconds": 245.12,
+            "mean_global_mpbpe_mm": 1338.3583894615329
+          },
+          {
+            "clip": "jumps1_subject2",
+            "status": "native_termination",
+            "survived_seconds": 190.3,
+            "reference_seconds": 244.42,
+            "mean_global_mpbpe_mm": 3977.7067612529854
+          },
+          {
+            "clip": "walk3_subject1",
+            "status": "native_termination",
+            "survived_seconds": 184.02,
+            "reference_seconds": 246.6,
+            "mean_global_mpbpe_mm": 3986.2450100921646
+          },
+          {
+            "clip": "walk3_subject4",
+            "status": "native_termination",
+            "survived_seconds": 196.3,
+            "reference_seconds": 246.6,
+            "mean_global_mpbpe_mm": 3188.9946565074265
+          }
+        ],
+        "median_global_mpbpe_mm": 3981.975885672575,
+        "median_local_mpbpe_mm": 70.32791601363397
+      },
+      "OOD_minus_ID": {
+        "completion": -0.3421052631578947,
+        "norm_length": -0.199568576700613,
+        "global_mpbpe_mm": 5089.802405470989,
+        "local_mpbpe_mm": 41.52519911970425,
+        "body_ori_err_rad": 0.41338241941158743,
+        "mpjae_rad": 0.2415783557777733,
+        "mean_tracking_reward": -0.035125752867798954,
+        "survival_at_4s": 0.0
+      },
+      "aggregation": "primary"
+    },
+    "smpl-only-3d": {
+      "ID": {
+        "n": 91,
+        "completed": 88,
+        "total_seconds_median": 6.26,
+        "total_seconds_min": 1.88,
+        "total_seconds_max": 33.16,
+        "eligible_4s": 71,
+        "survived_4s": 68,
+        "completion": 0.967032967032967,
+        "norm_length": 0.9726306734913417,
+        "global_mpbpe_mm": 206.5973586570844,
+        "local_mpbpe_mm": 33.28078498677063,
+        "body_ori_err_rad": 0.1656521300456997,
+        "mpjae_rad": 0.09044312213009023,
+        "mean_tracking_reward": 0.08480123075323685,
+        "status_counts": {
+          "complete": 88,
+          "native_termination": 3
+        },
+        "truncated": [
+          {
+            "clip": "burpee_002__A362_M",
+            "status": "native_termination",
+            "survived_seconds": 2.14,
+            "reference_seconds": 9.46,
+            "mean_global_mpbpe_mm": 90.96537004797547
+          },
+          {
+            "clip": "burpee_003__A361",
+            "status": "native_termination",
+            "survived_seconds": 0.94,
+            "reference_seconds": 9.16,
+            "mean_global_mpbpe_mm": 89.56854570905367
+          },
+          {
+            "clip": "push_up_stop_003__A361",
+            "status": "native_termination",
+            "survived_seconds": 0.78,
+            "reference_seconds": 4.32,
+            "mean_global_mpbpe_mm": 210.59543020725252
+          }
+        ],
+        "median_global_mpbpe_mm": 122.43052943977149,
+        "median_local_mpbpe_mm": 26.73218830463242
+      },
+      "OOD": {
+        "n": 38,
+        "completed": 25,
+        "total_seconds_median": 241.29,
+        "total_seconds_min": 102.16,
+        "total_seconds_max": 273.1,
+        "eligible_4s": 38,
+        "survived_4s": 38,
+        "completion": 0.6578947368421053,
+        "norm_length": 0.8013674000711631,
+        "global_mpbpe_mm": 5003.826719010709,
+        "local_mpbpe_mm": 70.2777470935791,
+        "body_ori_err_rad": 0.5562794034127028,
+        "mpjae_rad": 0.32438143213445786,
+        "mean_tracking_reward": 0.05289079497163997,
+        "status_counts": {
+          "native_termination": 13,
+          "complete": 25
+        },
+        "truncated": [
+          {
+            "clip": "dance1_subject1",
+            "status": "native_termination",
+            "survived_seconds": 106.74,
+            "reference_seconds": 131.46,
+            "mean_global_mpbpe_mm": 7430.723058929958
+          },
+          {
+            "clip": "dance2_subject1",
+            "status": "native_termination",
+            "survived_seconds": 193.88,
+            "reference_seconds": 225.66,
+            "mean_global_mpbpe_mm": 6470.579159580622
+          },
+          {
+            "clip": "dance2_subject4",
+            "status": "native_termination",
+            "survived_seconds": 58.74,
+            "reference_seconds": 225.66,
+            "mean_global_mpbpe_mm": 3300.160455260494
+          },
+          {
+            "clip": "fallAndGetUp1_subject1",
+            "status": "native_termination",
+            "survived_seconds": 5.82,
+            "reference_seconds": 168.2,
+            "mean_global_mpbpe_mm": 332.4445396547448
+          },
+          {
+            "clip": "fallAndGetUp1_subject5",
+            "status": "native_termination",
+            "survived_seconds": 7.5,
+            "reference_seconds": 168.2,
+            "mean_global_mpbpe_mm": 370.0391572409488
+          },
+          {
+            "clip": "fallAndGetUp2_subject2",
+            "status": "native_termination",
+            "survived_seconds": 6.42,
+            "reference_seconds": 163.9,
+            "mean_global_mpbpe_mm": 181.92375616701491
+          },
+          {
+            "clip": "fallAndGetUp2_subject3",
+            "status": "native_termination",
+            "survived_seconds": 5.88,
+            "reference_seconds": 163.9,
+            "mean_global_mpbpe_mm": 311.4288248838004
+          },
+          {
+            "clip": "fallAndGetUp3_subject1",
+            "status": "native_termination",
+            "survived_seconds": 9.16,
+            "reference_seconds": 102.16,
+            "mean_global_mpbpe_mm": 440.36248107881073
+          },
+          {
+            "clip": "fightAndSports1_subject4",
+            "status": "native_termination",
+            "survived_seconds": 29.52,
+            "reference_seconds": 245.12,
+            "mean_global_mpbpe_mm": 1199.6648160425004
+          },
+          {
+            "clip": "jumps1_subject2",
+            "status": "native_termination",
+            "survived_seconds": 190.42,
+            "reference_seconds": 244.42,
+            "mean_global_mpbpe_mm": 3529.1126490936285
+          },
+          {
+            "clip": "walk2_subject3",
+            "status": "native_termination",
+            "survived_seconds": 199.8,
+            "reference_seconds": 238.16,
+            "mean_global_mpbpe_mm": 1809.4876741182695
+          },
+          {
+            "clip": "walk3_subject1",
+            "status": "native_termination",
+            "survived_seconds": 183.7,
+            "reference_seconds": 246.6,
+            "mean_global_mpbpe_mm": 3266.511905381707
+          },
+          {
+            "clip": "walk3_subject4",
+            "status": "native_termination",
+            "survived_seconds": 195.62,
+            "reference_seconds": 246.6,
+            "mean_global_mpbpe_mm": 3612.259965487819
+          }
+        ],
+        "median_global_mpbpe_mm": 3633.1380806498546,
+        "median_local_mpbpe_mm": 70.2278700786714
+      },
+      "OOD_minus_ID": {
+        "completion": -0.30913823019086173,
+        "norm_length": -0.17126327342017855,
+        "global_mpbpe_mm": 4797.2293603536245,
+        "local_mpbpe_mm": 36.99696210680847,
+        "body_ori_err_rad": 0.3906272733670031,
+        "mpjae_rad": 0.23393831000436763,
+        "mean_tracking_reward": -0.031910435781596885,
+        "survival_at_4s": 0.04225352112676062
+      },
+      "aggregation": "sensitivity"
+    }
+  }
+}
