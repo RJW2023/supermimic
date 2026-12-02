@@ -22,7 +22,6 @@ from supermimic.scripts.prepare_bones_seed import (
   resample_g1,
 )
 
-
 SOURCE_FPS = 30
 # Unitree's release column order, after the seven floating-base fields.
 G1_JOINTS = (

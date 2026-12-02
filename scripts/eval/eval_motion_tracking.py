@@ -10,6 +10,7 @@ import re
 from dataclasses import fields
 from pathlib import Path
 
+import numpy as np
 import torch
 from mjlab.tasks.registry import load_env_cfg
 from mjlab.utils.lab_api.math import quat_apply_inverse, yaw_quat
@@ -17,7 +18,10 @@ from mjlab.utils.torch import configure_torch_backends
 
 import supermimic.tasks  # noqa: F401 - registers the GenCoord task
 from supermimic.representations import extract_actor_goal, goal_window_indices
-from supermimic.runners.run_config import check_representation_matches, load_play_runner_cfg
+from supermimic.runners.run_config import (
+  check_representation_matches,
+  load_play_runner_cfg,
+)
 from supermimic.runners.supermimic_runner import build_actor, build_world_model
 from supermimic.scripts.cci_replay import CciReplayEnv
 from supermimic.scripts.viewers import ViserMotionCommandCfg
@@ -52,11 +56,14 @@ def parse_args() -> argparse.Namespace:
   parser.add_argument("--seed", type=int, default=42)
   parser.add_argument("--clip", action="append")
   parser.add_argument("--probe-clip", help="Also run a separate probe of up to 200 steps")
+  parser.add_argument("--record-poses", action="store_true", help="Save simulated robot poses for explicitly selected clips")
   args = parser.parse_args()
   if (args.encoder == "smpl") != (args.smpl_ori_mode is not None):
     parser.error("--smpl-ori-mode is required for SMPL and only applies to SMPL")
   if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9-]*", args.label):
     parser.error("--label must contain only letters, digits and hyphens")
+  if args.record_poses and not args.clip:
+    parser.error("--record-poses requires explicit --clip selections")
   return args
 
 
@@ -80,7 +87,7 @@ def errors_for_step(command, reward: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def evaluate_clip(args, env, command, wm, actor, smpl_frames, names, ends, clip, limit=None):
+def evaluate_clip(args, env, command, wm, actor, smpl_frames, names, ends, clip, limit=None, poses=None):
   index = names.index(clip)
   start = ends[index - 1] if index else 0
   # An N-frame reference contains N-1 transitions. The initial pose is exact
@@ -98,6 +105,8 @@ def evaluate_clip(args, env, command, wm, actor, smpl_frames, names, ends, clip,
   survived_steps = scored_steps = 0
   metric_sum = torch.zeros(len(METRICS), device=env.device, dtype=torch.float64)
   status = "step_limit" if step_limit < total_steps else "complete"
+  if poses is not None:
+    poses.append(obs["full_state"][0, :7 + wm.num_actions].cpu().numpy().copy())
 
   for next_frame in range(start + 1, start + step_limit + 1):
     state = obs["full_state"]
@@ -129,6 +138,8 @@ def evaluate_clip(args, env, command, wm, actor, smpl_frames, names, ends, clip,
     if not torch.isfinite(step_metrics).all().item():
       status = "nonfinite_state_or_reward"
       break
+    if poses is not None:
+      poses.append(obs["full_state"][0, :7 + wm.num_actions].cpu().numpy().copy())
     metric_sum += step_metrics
     scored_steps += 1
     if done.item():
@@ -244,7 +255,16 @@ def main() -> None:
       writer = csv.DictWriter(stream, fieldnames=FIELDS)
       writer.writeheader()
       for count, clip in enumerate(clips, 1):
-        row = evaluate_clip(args, env, command, wm, actor, smpl_frames, names, ends, clip)
+        poses = [] if args.record_poses else None
+        row = evaluate_clip(args, env, command, wm, actor, smpl_frames, names, ends, clip, poses=poses)
+        if poses is not None:
+          pose_dir = args.output_dir / args.label
+          pose_dir.mkdir(exist_ok=True)
+          joints = env.unwrapped.scene["robot"].joint_names
+          np.savez_compressed(pose_dir / f"{clip}.npz", poses=np.asarray(poses),
+                             joint_names=np.asarray(joints), source_fps=50, label=args.label,
+                             dataset=args.dataset_tag, clip=clip, total_steps=row["total_steps"],
+                             survived_steps=row["survived_steps"], status=row["status"])
         writer.writerow(row)
         stream.flush()
         print(f"EVAL_CLIP {args.label} {count}/{len(clips)} {clip} {row['status']} "

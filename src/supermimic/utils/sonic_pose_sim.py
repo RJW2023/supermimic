@@ -30,7 +30,7 @@ REPLAY_BEGIN_POSE = b"pose"
 REPLAY_FALL = b"fall"
 # The simulator and controller run on the same Linux host. An abstract socket
 # is released by the kernel when the simulator exits, including after a crash.
-SONIC_SIM_ADDRESS = f"\0supermimic-sonic-{os.getuid()}"
+SONIC_SIM_ADDRESS = f"\0supermimic-sonic-{os.getuid()}" if sys.platform == "linux" else None
 
 
 class PoseSupport(IntEnum):
@@ -232,6 +232,8 @@ class _ControllerSocket:
 
 
 def main() -> None:
+  if SONIC_SIM_ADDRESS is None:
+    raise RuntimeError("The live SONIC controller socket requires Linux")
   sys.path.insert(0, str(Path.cwd()))
   import tyro
   from gear_sonic.scripts import run_sim_loop

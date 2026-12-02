@@ -10,7 +10,6 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from statistics import mean
 
-
 METRICS = (
   "global_mpbpe_mm", "local_mpbpe_mm", "body_ori_err_rad", "mpjae_rad",
   "mean_tracking_reward",

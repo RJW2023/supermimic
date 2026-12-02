@@ -276,6 +276,9 @@ class G1TeleopPolicy:
     pose_encoder: str = "smpl",
     backend: str = "cpu",
     use_fp16: bool = False,
+    pose_handoff_s: float = 0.25,
+    align_pose_hip_pitch: bool = True,
+    smpl_ori_mode: str = "3d",
   ):
     if not isfinite(action_noise) or action_noise < 0.0:
       raise ValueError("action noise must be finite and nonnegative")
@@ -287,7 +290,15 @@ class G1TeleopPolicy:
       raise ValueError(f"Unsupported backend {backend!r}; expected 'auto', 'trt', or 'cpu'")
     if simulation and backend == "trt":
       raise ValueError("TensorRT backend is only supported for real deployment")
+    if not isfinite(pose_handoff_s) or pose_handoff_s < 0.0:
+      raise ValueError("Pose handoff must be finite and nonnegative")
+    if smpl_ori_mode not in ("3d", "yaw"):
+      raise ValueError("SMPL orientation must be '3d' or 'yaw'")
+    if not simulation and (pose_handoff_s != 0.25 or not align_pose_hip_pitch or smpl_ori_mode != "3d"):
+      raise ValueError("Pose ablations require simulation")
     self._action_noise = action_noise
+    self._pose_handoff_s = pose_handoff_s
+    self._smpl_ori_mode = smpl_ori_mode
     self._simulation = simulation
     self._pose_encoder = pose_encoder
     self._pose_task = "motion" if pose_encoder == "g1" else "smpl"
@@ -338,11 +349,12 @@ class G1TeleopPolicy:
     )
     # Align thigh (hip pitch) PD gains with SONIC policy_parameters.hpp
     # (7520_22: Kp=99.098, Kd=6.309) for both real and simulated Pose deployment.
-    for joint_name in _REAL_SONIC_ALIGNED_JOINTS:
-      mj_idx = names.index(joint_name)
-      dds_idx = G1_JOINTS.index(joint_name)
-      self._pose_gains[0, mj_idx] = SONIC_KP[dds_idx]
-      self._pose_gains[1, mj_idx] = SONIC_KD[dds_idx]
+    if align_pose_hip_pitch:
+      for joint_name in _REAL_SONIC_ALIGNED_JOINTS:
+        mj_idx = names.index(joint_name)
+        dds_idx = G1_JOINTS.index(joint_name)
+        self._pose_gains[0, mj_idx] = SONIC_KP[dds_idx]
+        self._pose_gains[1, mj_idx] = SONIC_KD[dds_idx]
     # These links differ between the SONIC scene and the SMPL training model.
     self.pose_sim_inertials: dict[str, list[float]] = {}
     for name in _POSE_INERTIAL_LINKS:
@@ -513,6 +525,8 @@ class G1TeleopPolicy:
         self._blend_time = 0.0
       elif self._mode == PicoMode.OFF and self._last_command is None:
         self._blend_time = 0.6
+      elif window is not None:
+        self._blend_time = self._pose_handoff_s
       else:
         self._blend_time = 0.25
       self._switched_at = now
@@ -552,7 +566,7 @@ class G1TeleopPolicy:
         roots = quat_mul(self._pose_yaw.unsqueeze(1).expand_as(roots), roots)
         reference = torch.cat((window[..., :SMPL_JOINT_DIM], roots), dim=-1)
         self._smpl_reference = reference[0, 0]
-        goal = build_smpl_goal(reference, root)
+        goal = build_smpl_goal(reference, yaw_quat(root) if self._smpl_ori_mode == "yaw" else root)
       if self._pose_trt is not None:
         action_np = self._pose_trt.run(
           goal.detach().cpu().numpy(),
