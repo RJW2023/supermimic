@@ -7,7 +7,7 @@ import csv
 import json
 import math
 from dataclasses import dataclass, fields
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from pathlib import Path
 
 import numpy as np
@@ -300,11 +300,16 @@ def evaluate(args) -> None:
     writer = csv.DictWriter(stream, fieldnames=tuple(rows[0]))
     writer.writeheader()
     writer.writerows(rows)
+  checkpoint_files = {}
+  for name in ("actor.pt", "world_model.pt"):
+    with (args.checkpoint_dir / name).open("rb") as stream:
+      checkpoint_files[name] = file_digest(stream, "sha256").hexdigest()
   meta = dict(
     seed=args.seed,
     encoder=args.encoder,
     smpl_ori_mode=args.smpl_ori_mode,
     checkpoint=str(args.checkpoint_dir.resolve()),
+    checkpoint_files=checkpoint_files,
     motion=str(args.motion_file.resolve()),
     device=args.device,
     sample_selection="uniform among source frames with full horizon",
