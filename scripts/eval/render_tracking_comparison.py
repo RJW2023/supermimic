@@ -77,6 +77,9 @@ def build_scene():
     name="replay_main", pos=(0.8, -1.1, 3.6), dir=(-0.2, 0.2, -0.9), castshadow=True
   )
   model = spec.compile()
+  model.vis.headlight.active = 1
+  model.vis.headlight.ambient[:] = (0.35, 0.35, 0.35)
+  model.vis.headlight.diffuse[:] = (0.75, 0.75, 0.75)
   root = model.joint(0)
   if root.type.item() != mujoco.mjtJoint.mjJNT_FREE or root.qposadr.item() != 0:
     raise ValueError("Expected the G1 floating-base qpos layout")
@@ -85,12 +88,14 @@ def build_scene():
 
 
 def draw_frame(
-  model, data, renderer, camera, qpos, panel_data, frame, center, clip, font
+  model, data, renderer, camera, qpos, panel_data, frame, reference_xy, clip, font
 ):
   out = Image.new("RGB", (WIDTH * len(panel_data), HEIGHT + 58), (14, 24, 30))
-  camera.lookat[:] = (center[0], center[1], 0.77)
+  distance_xy = []
   for index, (poses, _) in enumerate(panel_data):
     row = poses[min(frame, len(poses) - 1)]
+    camera.lookat[:] = (row[0], row[1], 0.77)
+    distance_xy.append(float(np.linalg.norm(row[:2] - reference_xy)))
     data.qpos[:7] = row[:7]
     data.qpos[qpos] = row[7:]
     mujoco.mj_forward(model, data)
@@ -101,6 +106,13 @@ def draw_frame(
     x = index * WIDTH
     draw.rectangle((x, 0, x + WIDTH, 3), fill=COLORS[index])
     draw.text((x + 11, 9), TITLES[meta["label"]], fill=(221, 233, 238), font=font)
+    draw.text(
+      (x + WIDTH - 11, 9),
+      f"XY error {distance_xy[index]:.2f} m",
+      anchor="ra",
+      fill=(173, 195, 209),
+      font=font,
+    )
     if meta["status"] != "complete" and frame > meta["survived_steps"]:
       draw.rounded_rectangle((x + 7, 40, x + 367, 67), radius=5, fill=(103, 32, 44))
       draw.text(
@@ -139,7 +151,7 @@ def main():
   if args.output.suffix != ".mp4" or args.output.exists():
     parser.error("Output must be a new MP4 file")
   start, stop, _ = _resolve_clip_bounds(args.motion_file, args.clip)
-  centers = np.load(
+  reference_xy = np.load(
     args.motion_file / "root_pos_w.npy", mmap_mode="r", allow_pickle=False
   )[start:stop, :2]
   first = round(args.start_s * SOURCE_FPS)
@@ -159,10 +171,11 @@ def main():
     for values, _ in panels
   ):
     raise ValueError("Rollouts do not start from the same physical pose")
+  reference_xy = reference_xy - reference_xy[0] + panels[0][0][0, :2]
   data = mujoco.MjData(model)
   camera = mujoco.MjvCamera()
   camera.type = mujoco.mjtCamera.mjCAMERA_FREE
-  camera.distance, camera.azimuth, camera.elevation = 3.4, 135.0, -12.0
+  camera.distance, camera.azimuth, camera.elevation = 2.85, 135.0, -12.0
   font = ImageFont.load_default(size=14)
   args.output.parent.mkdir(parents=True, exist_ok=True)
   temp = args.output.with_suffix(".partial.mp4")
@@ -191,7 +204,7 @@ def main():
               layout,
               panels,
               frame,
-              centers[frame],
+              reference_xy[frame],
               args.clip,
               font,
             )
@@ -212,7 +225,7 @@ def main():
     reference_fps=SOURCE_FPS,
     rendered_frames=frame_count,
     duration_s=duration,
-    camera="shared G1 reference XY",
+    camera="pelvis-centered, identical orientation and scale; XY tracking error to the common reference",
     panels=[meta for _, meta in panels],
     mp4_sha256=file_sha(args.output),
   )

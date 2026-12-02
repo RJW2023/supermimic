@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Union, get_args, get_origin, get_type_hints
 
 import torch
+from mjlab.envs import ManagerBasedRlEnvCfg
 
 from supermimic.runners.supermimic_runner import SuperMimicRunnerCfg
 
@@ -40,6 +41,14 @@ def check_representation_matches(task_id: str, representation_name: str) -> None
       f"{task_id} is a {expected} task but the run was trained with "
       f"{representation_name}; pass a matching task id"
     )
+
+
+def configure_play_sim_context(
+  env_cfg: ManagerBasedRlEnvCfg, checkpoint_context: dict[str, torch.Tensor] | None
+) -> None:
+  """Use the legacy 33-column context for checkpoints predating SONIC mass DR."""
+  if checkpoint_context is not None and checkpoint_context["mean"].numel() == 33:
+    env_cfg.events.pop("body_mass", None)
 
 
 def load_play_runner_cfg(

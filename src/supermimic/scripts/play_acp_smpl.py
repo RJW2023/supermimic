@@ -16,6 +16,7 @@ from mjlab.tasks.tracking.mdp import MotionCommandCfg
 import supermimic.tasks  # noqa: F401
 from supermimic.runners.run_config import (
   check_representation_matches,
+  configure_play_sim_context,
   load_play_runner_cfg,
 )
 from supermimic.runners.supermimic_runner import build_actor, build_world_model
@@ -100,6 +101,7 @@ def main() -> None:
 
   print(f"Replay action noise standard deviation: {args.action_noise:g}", flush=True)
   env_cfg = load_env_cfg(task_id, play=True)
+  configure_play_sim_context(env_cfg, bundle.get("sim_context"))
   env_cfg.scene.num_envs = 1
   env_cfg.observations["actor"].enable_corruption = False
   motion_cfg = env_cfg.commands["motion"]

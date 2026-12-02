@@ -6,13 +6,19 @@ import json
 from dataclasses import asdict
 
 import pytest
+import torch
 
 from supermimic.learners.policy_learner import (
   ActorCriticPolicyLearnerCfg,
   BpttPolicyLearnerCfg,
 )
-from supermimic.runners.run_config import check_representation_matches, load_runner_cfg
+from supermimic.runners.run_config import (
+  check_representation_matches,
+  configure_play_sim_context,
+  load_runner_cfg,
+)
 from supermimic.runners.supermimic_runner import SuperMimicRunnerCfg
+from supermimic.tasks.env_cfgs import gencoord_env_cfg
 
 
 def _serialized(cfg: SuperMimicRunnerCfg) -> dict:
@@ -65,3 +71,12 @@ def test_representation_must_match_task_id():
     check_representation_matches("SuperMimic-MaxCoord-G1", "gencoord")
   with pytest.raises(ValueError, match="gencoord"):
     check_representation_matches("SuperMimic-GenCoord-G1", "maxcoord")
+
+
+@pytest.mark.parametrize(("columns", "mass_enabled"), [(33, False), (36, True)])
+def test_play_sim_context_matches_checkpoint(columns, mass_enabled):
+  cfg = gencoord_env_cfg(play=True)
+  assert "body_mass" in cfg.events
+  configure_play_sim_context(cfg, {"mean": torch.zeros(columns)})
+  assert ("body_mass" in cfg.events) == mass_enabled
+  assert {"foot_friction", "base_com", "encoder_bias"} <= cfg.events.keys()

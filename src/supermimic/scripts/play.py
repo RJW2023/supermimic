@@ -21,6 +21,7 @@ from mjlab.utils.torch import configure_torch_backends
 import supermimic.tasks  # noqa: F401
 from supermimic.runners.run_config import (
   check_representation_matches,
+  configure_play_sim_context,
   infer_play_runner_cfg,
   load_play_runner_cfg,
   load_runner_cfg,
@@ -153,6 +154,7 @@ def play(task_id: str, cfg: PlayConfig) -> None:
     else:
       runner_cfg = infer_play_runner_cfg(task_id, actor_state, bundle["dynamics"])
   check_representation_matches(task_id, runner_cfg.representation)
+  configure_play_sim_context(env_cfg, bundle.get("sim_context"))
 
   command_term = env_cfg.commands["motion"]
   assert isinstance(command_term, MotionCommandCfg)
