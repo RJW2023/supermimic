@@ -1,0 +1,94 @@
+{
+  "seed": 42,
+  "checkpoint": {
+    "actor.pt": "9fda9aee825f2e50090f8ee9082214034f8f4fc46aeb2ff558a8831b613f6ef6",
+    "world_model.pt": "6dddee1952cdf3eb36df92a0958db4edef38e76ddc81ed920c1e6df294c870a9"
+  },
+  "sonic_revision": "1e1ec4f5f27e6c3e03048f693bd7c60cce04afda",
+  "balance_sha256": "f645da599d4ca3d29ed273c8f4712620bb680d34977469ca3aeabe5bb9631c18",
+  "scene_sha256": "855f19458e27a199859955cd878e518940fab9332912df22dd79a2683dc496c1",
+  "scene_config_sha256": "38f9fb93878dc01477dbca4927b850dc9b2503516002246569c8aa6e5b84b073",
+  "mujoco_version": "3.16.0",
+  "smpl_ori_mode": "yaw",
+  "pose_dt": 0.02,
+  "physics_dt": 0.005,
+  "sample_protocol": "Unassisted Planner Idle, 5 s continuous grounded hold, then Pose replay",
+  "conditions": {
+    "full-aligned": {
+      "inertia_and_ankle": true,
+      "handoff_s": 0.25,
+      "noise": 0.0,
+      "align_hip_pitch": true
+    },
+    "without-inertia-ankle": {
+      "inertia_and_ankle": false,
+      "handoff_s": 0.25,
+      "noise": 0.0,
+      "align_hip_pitch": true
+    },
+    "without-handoff": {
+      "inertia_and_ankle": true,
+      "handoff_s": 0.0,
+      "noise": 0.0,
+      "align_hip_pitch": true
+    },
+    "action-noise-005": {
+      "inertia_and_ankle": true,
+      "handoff_s": 0.25,
+      "noise": 0.05,
+      "align_hip_pitch": true
+    },
+    "without-hip-pitch-pd-alignment": {
+      "inertia_and_ankle": true,
+      "handoff_s": 0.25,
+      "noise": 0.0,
+      "align_hip_pitch": false
+    }
+  },
+  "clip_plan": {
+    "smoke": [
+      "dancing_routine_1_003__A082_M",
+      "body_check_001__A361",
+      "hurry_idle_hurry_turn_270_001__A169_M",
+      "neutral_walk_180_R_001__A082_M",
+      "reach_jump_R_003__A362"
+    ],
+    "lafan": [
+      "walk4_subject1",
+      "walk3_subject5",
+      "dance1_subject1",
+      "run1_subject5",
+      "fallAndGetUp3_subject1"
+    ]
+  },
+  "step_limit": null,
+  "dataset_manifests": {
+    "smoke": {
+      "motion_names.json": "8cc067992cd3f6b6f36d792f234c24b1b60ba06e67a5fcf02df7d9eaefcdbe07",
+      "motion_ends.npy": "b0ff864a71130acb9fd79a2abb592e3913f84b537225860a90b5521dca2c09ce",
+      "smpl_frames.npy": "e8057b5e0586a47215df243370bd0d810ccd548c18e36dbafbf2382f37ffe60f",
+      "joint_pos.npy": "c9b756e5eae545f816106c03874c1fefdfd4610cc2db31f777da818a99c02f77",
+      "joint_vel.npy": "ba33e70c806bff67515577a448e4d40555ecc70635ac3227fc9f2ac9011c8be7",
+      "root_pos_w.npy": "2b7e31326c22077f0d306bc42a55dc84854a41b0e409d05b626a916a8c65fc34",
+      "root_quat_w.npy": "4ebe611320743618e4d8ce7a6ca697e2562de80cbcbcd5c06ed1c2c2899b3e80"
+    },
+    "lafan": {
+      "motion_names.json": "696a81e2981965e7458611b753664d72d33e682dadb1374cf9a151d9a05fb0a9",
+      "motion_ends.npy": "36204cb9b61a59142f630d843fa0dccc7b7bb7ea3642786f987b5fcb505043f7",
+      "smpl_frames.npy": "c8447aafbe10b52d1679aef78e340bd584fca1a229f20d66b795ab1b50daf6e5",
+      "joint_pos.npy": "f93e03453121b6a5531795ef2e3a1b5e9b147afce51ebf43bb7a608d782c2ea8",
+      "joint_vel.npy": "a5a5eb773e5710bf538683b6977083c941c0209ea4ad702f9fc9b34c000c4ac9",
+      "root_pos_w.npy": "d94d0df0e4547de24ab5b15252a667c5769e2496063b7afc5c297276787d9384",
+      "root_quat_w.npy": "182419d04679432c62b50735981feb54034c13e572eafcb0c85a8c1a9c01826b"
+    }
+  },
+  "scene_mesh_manifest_sha256": "5a30cf415a4b304d04146546d464f390363f984c611fa7f52d1f619157c3e517",
+  "trials": 50,
+  "dance_rows": 4295,
+  "joints_rows": 859,
+  "artifact_sha256": {
+    "exp3_sim2sim_ablation.csv": "6c7b0b29a29e7f4a22f84077d485d119608a344dc63c01f1cb2dc201806a2414",
+    "exp3_timeseries_dancing.csv": "dc4b3729997e23aaa3f1b607f286ae539a29efacc73fe1f9213eab51da2a64ad",
+    "sim_replay_dancing.csv": "4d475f412ee14f576a07cdd865a7aeb506e0130a6f9d05d3a036235cf492022e"
+  }
+}
