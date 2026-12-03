@@ -32,7 +32,9 @@ from supermimic.scripts.viewers import (
   ViserMotionCommandCfg,
   create_wm_vis_model,
 )
-from supermimic.tasks.smpl import load_smpl_frames
+from supermimic.tasks.env_cfgs import configure_g1_hand_model
+from supermimic.tasks.smpl import load_smpl_frames, load_smpl_wrist_frames
+from supermimic.utils.g1_dex3 import infer_checkpoint_hand_model
 
 
 def _action_noise_std(value: str) -> float:
@@ -89,6 +91,8 @@ def main() -> None:
     args.smpl_training_defaults and args.encoder == "smpl" and not config_path.is_file()
   ):
     runner_cfg = TrainConfig.from_task(task_id).runner
+    inferred = load_play_runner_cfg(task_id, checkpoint, actor_state, bundle["dynamics"])
+    runner_cfg.smpl_include_wrist = inferred.smpl_include_wrist
     print("[INFO] Using the branch SMPL-only training defaults", flush=True)
   else:
     runner_cfg = load_play_runner_cfg(
@@ -100,6 +104,8 @@ def main() -> None:
 
   print(f"Replay action noise standard deviation: {args.action_noise:g}", flush=True)
   env_cfg = load_env_cfg(task_id, play=True)
+  hand_model = infer_checkpoint_hand_model(bundle)
+  configure_g1_hand_model(env_cfg, hand_model)
   env_cfg.scene.num_envs = 1
   env_cfg.observations["actor"].enable_corruption = False
   motion_cfg = env_cfg.commands["motion"]
@@ -132,7 +138,19 @@ def main() -> None:
     frames = (
       load_smpl_frames(motion_path, motion, device) if task_name == "smpl" else None
     )
-    actor = build_actor(runner_cfg, wm, device, frames, training=False)
+    wrist_frames = (
+      load_smpl_wrist_frames(motion_path, motion, device)
+      if frames is not None and runner_cfg.smpl_include_wrist
+      else None
+    )
+    actor = build_actor(
+      runner_cfg,
+      wm,
+      device,
+      frames,
+      smpl_wrist_frames=wrist_frames,
+      training=False,
+    )
     actor.load_state_dict(actor_state)
     actor.eval()
     task = next((spec for spec in actor.task_specs if spec.name == task_name), None)

@@ -20,6 +20,7 @@ from supermimic.tasks.smpl import (
   SMPL_FRAMES_FILE,
   SMPL_GOAL_NOISE,
   SMPL_JOINT_DIM,
+  SMPL_WRIST_GOAL_DIM,
   build_smpl_goal,
   load_smpl_frames,
   make_smpl_task,
@@ -80,7 +81,9 @@ def test_smpl_training_default_builds_one_encoder_and_trains_decoder():
   assert actor.slot_ranges(2) == [(0, 2)]
   assert actor.decoder[0].in_features == 962
 
-  obs = build_actor_obs_td({"smpl": torch.zeros(2, 780)}, torch.zeros(2, 10, 93))
+  obs = build_actor_obs_td(
+    {"smpl": torch.zeros(2, SMPL_WRIST_GOAL_DIM)}, torch.zeros(2, 10, 93)
+  )
   actions = actor(obs)
   assert actions.shape == (2, 29)
   assert not actor.auxiliary_loss().any()
@@ -117,7 +120,10 @@ def test_smpl_goal_noise_bounds_and_eval_determinism():
   torch.manual_seed(0)
   frames = torch.zeros(4, SMPL_FRAME_DIM, dtype=torch.float16)
   frames[:, SMPL_JOINT_DIM] = 1.0
-  motion = SimpleNamespace(motion_ends=torch.tensor([4]))
+  motion = SimpleNamespace(
+    motion_ends=torch.tensor([4]),
+    joint_pos=torch.zeros(4, 29, dtype=torch.float32),
+  )
   aux = torch.tensor([[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]], requires_grad=True)
 
   clean_task = make_smpl_task(frames, goal_noise=0.0)
@@ -146,9 +152,11 @@ def test_smpl_goal_noise_bounds_and_eval_determinism():
     motion, torch.tensor([0]), aux.detach()
   )
   torch.testing.assert_close(g1, g2)
-  torch.testing.assert_close(
-    g1, build_smpl_goal(frames[torch.tensor([[0, 1, 2, 3, 3, 3, 3, 3, 3, 3]])].float(), aux.detach()[:, 3:7])
+  ref_idx = torch.tensor([[0, 1, 2, 3, 3, 3, 3, 3, 3, 3]])
+  ref_win = torch.cat(
+    (frames[ref_idx].float(), torch.zeros(1, 10, 6, dtype=torch.float32)), dim=-1
   )
+  torch.testing.assert_close(g1, build_smpl_goal(ref_win, aux.detach()[:, 3:7]))
 
 
 def test_gencoord_env_cfg_sonic_dr_events():

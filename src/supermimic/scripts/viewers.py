@@ -26,7 +26,7 @@ from supermimic.representations import (
   extract_actor_goal,
 )
 from supermimic.sim_context import SimContext
-from supermimic.tasks.smpl import SMPL_JOINT_DIM, build_smpl_goal
+from supermimic.tasks.smpl import SMPL_FRAME_DIM, SMPL_JOINT_DIM, build_smpl_goal
 from supermimic.tasks.task_spec import (
   ContinuousGoalSpec,
   DiscreteGoalSpec,
@@ -230,7 +230,7 @@ class SuperMimicViewerMixin:
       return None
     self._pico_revision = revision
     window = torch.from_numpy(frames).unsqueeze(0).to(robot_quat)
-    root_quat = window[..., SMPL_JOINT_DIM:]
+    root_quat = window[..., SMPL_JOINT_DIM:SMPL_FRAME_DIM]
     if self._pico_yaw is None:
       # Keep the simulator's initial heading and follow subsequent human turns.
       self._pico_yaw = quat_mul(
@@ -240,7 +240,10 @@ class SuperMimicViewerMixin:
         f"[INFO] SONIC PICO pose stream ready (frame {self.pose_stream.last_frame})"
       )
     root_quat = quat_mul(self._pico_yaw[:, None].expand_as(root_quat), root_quat)
-    return torch.cat((window[..., :SMPL_JOINT_DIM], root_quat), dim=-1)
+    parts = [window[..., :SMPL_JOINT_DIM], root_quat]
+    if window.shape[-1] > SMPL_FRAME_DIM:
+      parts.append(window[..., SMPL_FRAME_DIM:])
+    return torch.cat(parts, dim=-1)
 
   def setup_wm_visualizer(
     self, wm_vis_model: mujoco.MjModel, *, update_every_n_frames: int | None = None

@@ -32,7 +32,12 @@ from supermimic.representations import StateRepresentation, create_representatio
 from supermimic.runners.exporter import export_actor_as_onnx
 from supermimic.runners.reset_sampling import ReturnSampler, ReturnSamplerCfg
 from supermimic.sim_context import SimContext
-from supermimic.tasks.smpl import SMPL_GOAL_NOISE, load_smpl_frames, make_smpl_task
+from supermimic.tasks.smpl import (
+  SMPL_GOAL_NOISE,
+  load_smpl_frames,
+  load_smpl_wrist_frames,
+  make_smpl_task,
+)
 from supermimic.tasks.task_spec import (
   TasksCfg,
   build_actor_obs_td,
@@ -91,6 +96,8 @@ class SuperMimicRunnerCfg(BaseRunnerCfg):
   """Fractional slot allocation per task. Must sum to 1.0."""
   smpl_goal_noise: float = SMPL_GOAL_NOISE
   """Additive uniform noise half-width on SMPL training goals (SONIC ±0.05)."""
+  smpl_include_wrist: bool = True
+  """Append SONIC-style 6-DOF G1 wrist joint targets per frame to SMPL goals (780 -> 840)."""
   freeze_frame_prob: float = 0.1
   """Fraction of WM rollouts with SONIC-style freeze-frame augmentation."""
   policy: BpttCfg | ActorCriticCfg = field(default_factory=ActorCriticCfg)
@@ -192,6 +199,7 @@ def build_actor(
   device: str,
   smpl_frames: torch.Tensor | None = None,
   *,
+  smpl_wrist_frames: torch.Tensor | None = None,
   training: bool = True,
 ) -> MultiEncoderAE:
   """Actor sized by ``cfg``; the resolved task specs live on ``actor.task_specs``."""
@@ -202,6 +210,7 @@ def build_actor(
     wm.num_actions,
     device,
     smpl_frames,
+    smpl_wrist_frames=smpl_wrist_frames,
     training=training,
   )
 
@@ -214,6 +223,7 @@ def build_actor_from_layout(
   device: str,
   smpl_frames: torch.Tensor | None = None,
   *,
+  smpl_wrist_frames: torch.Tensor | None = None,
   training: bool = True,
 ) -> MultiEncoderAE:
   obs_dim = (
@@ -225,7 +235,10 @@ def build_actor_from_layout(
   slot_mix = dict(cfg.slot_mix)
   if slot_mix.get("smpl", 0.0) != 0.0:
     smpl_task = make_smpl_task(
-      smpl_frames, goal_noise=cfg.smpl_goal_noise if training else 0.0
+      smpl_frames,
+      goal_noise=cfg.smpl_goal_noise if training else 0.0,
+      include_wrist=cfg.smpl_include_wrist,
+      wrist_frames=smpl_wrist_frames,
     )
     if all(slot_mix.get(spec.name, 0.0) == 0.0 for spec in task_specs):
       for spec in task_specs:
@@ -571,6 +584,7 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
 
   def _init_policy(self) -> None:
     smpl_frames = None
+    smpl_wrist_frames = None
     if self.cfg.slot_mix.get("smpl", 0.0) > 0.0:
       if (
         self.cfg.slot_mix.get("velocity", 0.0) > 0.0
@@ -582,7 +596,17 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
       smpl_frames = load_smpl_frames(
         self.motion_cmd.cfg.motion_file, self.motion, self.device
       )
-    actor = build_actor(self.cfg, self._wm, self.device, smpl_frames)
+      if self.cfg.smpl_include_wrist:
+        smpl_wrist_frames = load_smpl_wrist_frames(
+          self.motion_cmd.cfg.motion_file, self.motion, self.device
+        )
+    actor = build_actor(
+      self.cfg,
+      self._wm,
+      self.device,
+      smpl_frames,
+      smpl_wrist_frames=smpl_wrist_frames,
+    )
     if smpl_frames is not None:
       for size in (self.env.num_envs, self.cfg.policy.batch_size):
         for spec, (lo, hi) in zip(

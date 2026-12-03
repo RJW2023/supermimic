@@ -22,6 +22,7 @@ from supermimic.representations import (
   motion_goal_window,
 )
 from supermimic.utils.g1_dds_bridge import G1_JOINTS
+from supermimic.utils.g1_dex3 import HandModel, get_g1_dex3_robot_cfg
 from supermimic.utils.sonic_idle_policy import SONIC_KD, SONIC_KP
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
@@ -256,10 +257,20 @@ def _align_hip_pitch_pd(cfg: ManagerBasedRlEnvCfg) -> None:
   robot.articulation = replace(robot.articulation, actuators=tuple(updated))
 
 
-def gencoord_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+def configure_g1_hand_model(
+  cfg: ManagerBasedRlEnvCfg, hand_model: HandModel = "dex3"
+) -> None:
+  """Select G1's end-effector hand model (``'dex3'`` or legacy ``'rubber'``)."""
+  cfg.scene.entities["robot"] = get_g1_dex3_robot_cfg(hand_model)
+  _align_hip_pitch_pd(cfg)
+
+
+def gencoord_env_cfg(
+  play: bool = False, *, hand_model: HandModel = "dex3"
+) -> ManagerBasedRlEnvCfg:
   """Create generalized-coordinate world model environment configuration based on G1 tracking."""
   cfg = unitree_g1_flat_tracking_env_cfg(play=play)
-  _align_hip_pitch_pd(cfg)
+  configure_g1_hand_model(cfg, hand_model)
 
   cfg.commands["motion"].anchor_body_name = "pelvis"
 
@@ -314,13 +325,15 @@ def gencoord_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   return cfg
 
 
-def maxcoord_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+def maxcoord_env_cfg(
+  play: bool = False, *, hand_model: HandModel = "dex3"
+) -> ManagerBasedRlEnvCfg:
   """Create maximal-coordinate world model environment configuration.
 
   Extends the base gencoord_env_cfg by replacing the full_state and goal
   observation groups with per-body maximal coordinate versions.
   """
-  cfg = gencoord_env_cfg(play=play)
+  cfg = gencoord_env_cfg(play=play, hand_model=hand_model)
 
   # Override full state: per-body maximal coordinates
   # Layout: [body_pos(B*3), body_quat(B*4), body_lin_vel(B*3), body_ang_vel(B*3)]

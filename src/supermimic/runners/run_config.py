@@ -11,6 +11,21 @@ from typing import Any, Union, get_args, get_origin, get_type_hints
 import torch
 
 from supermimic.runners.supermimic_runner import SuperMimicRunnerCfg
+from supermimic.tasks.smpl import SMPL_GOAL_DIM, SMPL_WRIST_GOAL_DIM
+
+
+def _infer_smpl_include_wrist(
+  actor: dict[str, torch.Tensor], default: bool = False
+) -> bool:
+  smpl_weights = _linear_weights(actor, "encoders.smpl")
+  if not smpl_weights:
+    return default
+  in_dim = int(smpl_weights[0].shape[1])
+  if in_dim == SMPL_WRIST_GOAL_DIM:
+    return True
+  if in_dim == SMPL_GOAL_DIM:
+    return False
+  return default
 
 
 def load_runner_cfg(run_config: dict[str, Any]) -> SuperMimicRunnerCfg:
@@ -50,7 +65,9 @@ def load_play_runner_cfg(
 ) -> SuperMimicRunnerCfg:
   config = checkpoint / "runner_cfg.json"
   if config.is_file():
-    return load_runner_cfg(json.loads(config.read_text()))
+    cfg = load_runner_cfg(json.loads(config.read_text()))
+    cfg.smpl_include_wrist = _infer_smpl_include_wrist(actor, cfg.smpl_include_wrist)
+    return cfg
   return infer_play_runner_cfg(task_id, actor, dynamics)
 
 
@@ -92,6 +109,7 @@ def infer_play_runner_cfg(
     actor_hidden_dims=tuple(weight.shape[0] for weight in decoder[:-1]),
     dynamics_hidden_dims=tuple(weight.shape[0] for weight in world_model[:-1]),
     slot_mix=slot_mix,
+    smpl_include_wrist=_infer_smpl_include_wrist(actor, default=False),
   )
 
 

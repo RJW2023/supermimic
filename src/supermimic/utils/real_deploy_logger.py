@@ -26,7 +26,11 @@ from typing import Any
 import numpy as np
 
 from supermimic.representations import NUM_GOAL_FRAMES
-from supermimic.tasks.smpl import SMPL_FRAME_DIM
+from supermimic.tasks.smpl import (
+  SMPL_FRAME_DIM,
+  SMPL_WRIST_FRAME_DIM,
+  SMPL_WRIST_JOINT_NAMES,
+)
 from supermimic.utils.g1_dds_bridge import CONTROL_DT, G1_JOINTS, NUM_MOTORS
 from supermimic.utils.sonic_idle_policy import SONIC_DEFAULT_Q, SONIC_KD, SONIC_KP
 
@@ -34,6 +38,7 @@ TOKEN_DIM = 64
 _SMPL_JOINT_HEADERS = [
   f"smpl_j{j}_{axis}" for j in range(24) for axis in ("x", "y", "z")
 ] + ["smpl_qw", "smpl_qx", "smpl_qy", "smpl_qz"]
+_SMPL_WRIST_HEADERS = [f"smpl_{name}" for name in SMPL_WRIST_JOINT_NAMES]
 
 
 @dataclass(frozen=True)
@@ -127,7 +132,14 @@ class RealDeployLogger:
     log_dir: Path,
     *,
     metadata: dict[str, Any] | None = None,
+    smpl_frame_dim: int = SMPL_FRAME_DIM,
   ) -> None:
+    if smpl_frame_dim not in (SMPL_FRAME_DIM, SMPL_WRIST_FRAME_DIM):
+      raise ValueError(
+        f"Unsupported smpl_frame_dim {smpl_frame_dim}; "
+        f"expected {SMPL_FRAME_DIM} or {SMPL_WRIST_FRAME_DIM}"
+      )
+    self._smpl_frame_dim = smpl_frame_dim
     self.log_dir = log_dir.expanduser()
     self._metadata: dict[str, Any] = {
       "logging": {
@@ -251,11 +263,21 @@ class RealDeployLogger:
 
     if smpl_input is not None:
       win = np.asarray(smpl_input.window, dtype=np.float32)
-      if win.shape == (NUM_GOAL_FRAMES, SMPL_FRAME_DIM):
+      if win.ndim == 2 and win.shape[0] == NUM_GOAL_FRAMES and win.shape[1] in (
+        SMPL_FRAME_DIM,
+        SMPL_WRIST_FRAME_DIM,
+      ):
+        if win.shape[1] > self._smpl_frame_dim:
+          win = win[:, : self._smpl_frame_dim]
+        elif win.shape[1] < self._smpl_frame_dim:
+          pad = np.zeros(
+            (NUM_GOAL_FRAMES, self._smpl_frame_dim - win.shape[1]), dtype=np.float32
+          )
+          win = np.concatenate((win, pad), axis=1)
         self._smpl_valid.append(True)
         self._smpl_input.append(win[-1].copy())
         self._smpl_window.append(win.astype(np.float16, copy=True))
-        self._smpl_reference.append(_vec(smpl_input.reference, SMPL_FRAME_DIM))
+        self._smpl_reference.append(_vec(smpl_input.reference, self._smpl_frame_dim))
         self._pose_frame.append(
           -1 if smpl_input.pose_frame is None else int(smpl_input.pose_frame)
         )
@@ -270,10 +292,10 @@ class RealDeployLogger:
         smpl_input = None
     if smpl_input is None:
       self._smpl_valid.append(False)
-      self._smpl_input.append(np.zeros(SMPL_FRAME_DIM, dtype=np.float32))
-      self._smpl_reference.append(np.zeros(SMPL_FRAME_DIM, dtype=np.float32))
+      self._smpl_input.append(np.zeros(self._smpl_frame_dim, dtype=np.float32))
+      self._smpl_reference.append(np.zeros(self._smpl_frame_dim, dtype=np.float32))
       self._smpl_window.append(
-        np.zeros((NUM_GOAL_FRAMES, SMPL_FRAME_DIM), dtype=np.float16)
+        np.zeros((NUM_GOAL_FRAMES, self._smpl_frame_dim), dtype=np.float16)
       )
       self._pose_frame.append(-1)
       self._pose_revision.append(-1)
@@ -461,6 +483,11 @@ class RealDeployLogger:
       mono_ms,
       cmd_kd,
     )
+    smpl_headers = (
+      _SMPL_JOINT_HEADERS + _SMPL_WRIST_HEADERS
+      if self._smpl_frame_dim == SMPL_WRIST_FRAME_DIM
+      else _SMPL_JOINT_HEADERS
+    )
     with (self.log_dir / "smpl_input.csv").open("w", newline="") as handle:
       writer = csv.writer(handle)
       writer.writerow(
@@ -475,7 +502,7 @@ class RealDeployLogger:
           "pose_revision",
           "pose_held",
           "pose_age_ms",
-          *_SMPL_JOINT_HEADERS,
+          *smpl_headers,
         ]
       )
       for idx in range(n):

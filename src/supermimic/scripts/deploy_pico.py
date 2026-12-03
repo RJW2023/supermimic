@@ -26,6 +26,7 @@ import torch
 import zmq
 
 from supermimic.scripts.pico_recording import PicoTrajectoryRecorder
+from supermimic.tasks.smpl import SMPL_FRAME_DIM, SMPL_WRIST_FRAME_DIM
 from supermimic.utils import g1_dds_bridge
 from supermimic.utils.g1_dds_bridge import (
   CONTROL_DT,
@@ -1299,7 +1300,9 @@ def main() -> None:
       if cfg.encoder == "g1":
         replay = MotionReplayClip.load(cfg.motion_file.expanduser(), cfg.clip)
       else:
-        replay = SmplReplayClip.load(cfg.motion_file.expanduser(), cfg.clip)
+        replay = SmplReplayClip.load(
+          cfg.motion_file.expanduser(), cfg.clip, include_wrist="auto"
+        )
     except (OSError, ValueError) as exc:
       parser.error(str(exc))
   device = cfg.device or "cpu"
@@ -1336,12 +1339,22 @@ def main() -> None:
     if real and policy.inference_backend.startswith("tensorrt"):
       # Neural inference runs on GPU; 1 CPU thread avoids OpenMP sync spikes on tiny tensors.
       torch.set_num_threads(1)
+    if isinstance(replay, SmplReplayClip):
+      if policy.smpl_include_wrist:
+        if replay.frames.shape[-1] != SMPL_WRIST_FRAME_DIM:
+          raise ValueError(
+            f"SMPL checkpoint requires 6-DOF wrist angles, but clip {replay.name!r} "
+            f"in {cfg.motion_file} has no smpl_wrist.npy or joint_pos.npy"
+          )
+      elif replay.frames.shape[-1] != SMPL_FRAME_DIM:
+        replay = SmplReplayClip(replay.name, replay.frames[:, :SMPL_FRAME_DIM])
     diag_logger = None
     if real:
       print(
         f"[G1] Idle policy: {policy.standing_policy_name}; "
         f"pose encoder: {cfg.encoder} ({cfg.smpl_checkpoint.expanduser()}); "
-        f"backend: {policy.inference_backend}; hand: {hand_type}",
+        f"backend: {policy.inference_backend}; hand: {hand_type}; "
+        f"model: {policy.hand_model}; smpl_wrist: {policy.smpl_include_wrist}",
         flush=True,
       )
       log_dir = cfg.diag_log_dir or default_real_log_dir()
@@ -1349,6 +1362,8 @@ def main() -> None:
         "target": cfg.target,
         "interface": cfg.interface,
         "hand_type": hand_type,
+        "hand_model": policy.hand_model,
+        "smpl_include_wrist": policy.smpl_include_wrist,
         "idle_policy": policy.standing_policy_name,
         "encoder": cfg.encoder,
         "inference_backend": policy.inference_backend,
@@ -1370,7 +1385,9 @@ def main() -> None:
             "revo2_open_threshold": cfg.revo2_open_threshold,
           }
         )
-      diag_logger = RealDeployLogger(log_dir, metadata=metadata)
+      diag_logger = RealDeployLogger(
+        log_dir, metadata=metadata, smpl_frame_dim=policy.smpl_frame_dim
+      )
       print(f"[Real Log] Will save deployment trajectory to {log_dir}", flush=True)
     with ExitStack() as stack:
       stack.enter_context(closing(policy))
@@ -1382,7 +1399,13 @@ def main() -> None:
         )
       receiver = (
         stack.enter_context(
-          closing(PicoReceiver(cfg.pico_endpoint, subscribe_triggers=real))
+          closing(
+            PicoReceiver(
+              cfg.pico_endpoint,
+              subscribe_triggers=real,
+              include_wrist=policy.smpl_include_wrist,
+            )
+          )
         )
         if replay is None
         else None

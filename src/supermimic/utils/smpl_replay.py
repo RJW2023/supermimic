@@ -6,11 +6,17 @@ import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 
 from supermimic.representations import GOAL_FRAME_STRIDE, NUM_GOAL_FRAMES
-from supermimic.tasks.smpl import SMPL_JOINT_DIM, read_packed_smpl_frames
+from supermimic.tasks.smpl import (
+  SMPL_FRAME_DIM,
+  SMPL_JOINT_DIM,
+  read_dataset_wrist_frames,
+  read_packed_smpl_frames,
+)
 from supermimic.utils.g1_dds_bridge import G1_JOINTS, NUM_MOTORS
 
 _LOOKAHEAD = np.arange(NUM_GOAL_FRAMES)
@@ -58,15 +64,29 @@ class SmplReplayClip:
   frames: np.ndarray
 
   @classmethod
-  def load(cls, directory: Path, name: str) -> SmplReplayClip:
+  def load(
+    cls,
+    directory: Path,
+    name: str,
+    *,
+    include_wrist: bool | Literal["auto"] = False,
+  ) -> SmplReplayClip:
     start, stop, total = _resolve_clip_bounds(directory, name)
     frames = read_packed_smpl_frames(directory, total, mmap_mode="r")[
       start:stop
     ].astype(np.float32)
     if not np.isfinite(frames).all() or np.any(
-      np.linalg.norm(frames[:, SMPL_JOINT_DIM:], axis=1) < 1e-6
+      np.linalg.norm(frames[:, SMPL_JOINT_DIM:SMPL_FRAME_DIM], axis=1) < 1e-6
     ):
       raise ValueError(f"Invalid SMPL frames in {name!r}")
+    if include_wrist:
+      wrist = read_dataset_wrist_frames(directory, total, start, stop)
+      if wrist is not None:
+        frames = np.concatenate((frames, wrist), axis=-1)
+      elif include_wrist is True:
+        raise FileNotFoundError(
+          f"SMPL wrist replay requires smpl_wrist.npy or joint_pos.npy in {directory}"
+        )
 
     return cls(name, frames)
 

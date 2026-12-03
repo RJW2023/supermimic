@@ -9,7 +9,6 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from mjlab.asset_zoo.robots import get_g1_robot_cfg
 from mjlab.utils.lab_api.math import quat_apply_inverse, quat_inv, quat_mul, yaw_quat
 
 from supermimic.models import MultiEncoderAE
@@ -24,9 +23,16 @@ from supermimic.runners.run_config import (
   load_play_runner_cfg,
 )
 from supermimic.runners.supermimic_runner import build_actor_from_layout
-from supermimic.tasks.smpl import SMPL_JOINT_DIM, build_smpl_goal
+from supermimic.tasks.smpl import (
+  SMPL_FRAME_DIM,
+  SMPL_JOINT_DIM,
+  SMPL_WRIST_FRAME_DIM,
+  SMPL_WRIST_GOAL_DIM,
+  build_smpl_goal,
+)
 from supermimic.tasks.task_spec import build_actor_obs_td
 from supermimic.utils.g1_dds_bridge import CONTROL_DT, G1_JOINTS, NUM_MOTORS
+from supermimic.utils.g1_dex3 import get_g1_dex3_robot_cfg, infer_checkpoint_hand_model
 from supermimic.utils.helpers import quat_to_rot6d
 from supermimic.utils.pico_input import PicoControl
 from supermimic.utils.pico_protocol import PicoMode
@@ -308,7 +314,14 @@ class G1TeleopPolicy:
     self._inference_backend = (
       f"tensorrt_{'fp16' if use_fp16 else 'fp32'}" if use_trt else device
     )
-    robot = get_g1_robot_cfg().build()
+    wm_path = smpl_checkpoint / "world_model.pt"
+    wm_bundle = (
+      torch.load(wm_path, map_location="cpu", weights_only=True)
+      if wm_path.is_file()
+      else None
+    )
+    self._hand_model = infer_checkpoint_hand_model(wm_bundle)
+    robot = get_g1_dex3_robot_cfg(self._hand_model).build()
     model = robot.spec.compile()
     self.joint_names = names = robot.joint_names
     self._from_dds = [G1_JOINTS.index(name) for name in names]
@@ -377,6 +390,16 @@ class G1TeleopPolicy:
       self._pose_actor, self._scale = _load_pose_actor(
         smpl_checkpoint, self._default, device, encoder=pose_encoder
       )
+    encoders = getattr(self._pose_actor, "encoders", None)
+    self._smpl_include_wrist = (
+      pose_encoder == "smpl"
+      and encoders is not None
+      and "smpl" in encoders
+      and encoders["smpl"][0].in_features == SMPL_WRIST_GOAL_DIM
+    )
+    self._smpl_frame_dim = (
+      SMPL_WRIST_FRAME_DIM if self._smpl_include_wrist else SMPL_FRAME_DIM
+    )
     if use_trt:
       if not isinstance(self._pose_actor, MultiEncoderAE):
         raise RuntimeError(
@@ -415,7 +438,7 @@ class G1TeleopPolicy:
         dummy_goal = build_motion_goal(dummy_motion, unit_q, unit_q)
       else:
         dummy_ref = torch.zeros(
-          (1, NUM_GOAL_FRAMES, SMPL_JOINT_DIM + 4),
+          (1, NUM_GOAL_FRAMES, self._smpl_frame_dim),
           dtype=torch.float32,
           device=self.device,
         )
@@ -467,6 +490,18 @@ class G1TeleopPolicy:
   @property
   def inference_backend(self) -> str:
     return self._inference_backend
+
+  @property
+  def smpl_include_wrist(self) -> bool:
+    return self._smpl_include_wrist
+
+  @property
+  def smpl_frame_dim(self) -> int:
+    return self._smpl_frame_dim
+
+  @property
+  def hand_model(self) -> str:
+    return self._hand_model
 
   def close(self) -> None:
     if self._pose_trt is not None:
@@ -521,7 +556,7 @@ class G1TeleopPolicy:
         self._last_action = torch.zeros_like(self._default)
         quat_offset = SMPL_JOINT_DIM if self._pose_encoder == "smpl" else 2 * NUM_MOTORS
         self._pose_yaw = quat_mul(
-          yaw_quat(root), quat_inv(yaw_quat(window[:, 0, quat_offset:]))
+          yaw_quat(root), quat_inv(yaw_quat(window[:, 0, quat_offset : quat_offset + 4]))
         )
         self._pose_revision = control.pose_revision
       else:
@@ -548,9 +583,17 @@ class G1TeleopPolicy:
         self._smpl_reference = None
         goal = build_motion_goal(window, root, self._pose_yaw)
       else:
-        roots = window[..., SMPL_JOINT_DIM:]
+        roots = window[..., SMPL_JOINT_DIM:SMPL_FRAME_DIM]
         roots = quat_mul(self._pose_yaw.unsqueeze(1).expand_as(roots), roots)
-        reference = torch.cat((window[..., :SMPL_JOINT_DIM], roots), dim=-1)
+        parts = [window[..., :SMPL_JOINT_DIM], roots]
+        if self._smpl_include_wrist:
+          if window.shape[-1] != SMPL_WRIST_FRAME_DIM:
+            raise ValueError(
+              f"SMPL checkpoint requires {SMPL_WRIST_FRAME_DIM}-dim frames "
+              f"(including 6-DOF wrist targets), got {window.shape[-1]}"
+            )
+          parts.append(window[..., SMPL_FRAME_DIM:SMPL_WRIST_FRAME_DIM])
+        reference = torch.cat(parts, dim=-1)
         self._smpl_reference = reference[0, 0]
         goal = build_smpl_goal(reference, root)
       if self._pose_trt is not None:

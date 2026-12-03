@@ -11,7 +11,13 @@ import numpy as np
 import zmq
 
 from supermimic.representations import NUM_GOAL_FRAMES
-from supermimic.tasks.smpl import SMPL_FRAME_DIM, SMPL_JOINT_DIM
+from supermimic.tasks.smpl import (
+  SMPL_FRAME_DIM,
+  SMPL_JOINT_DIM,
+  SMPL_WRIST_DIM,
+  SMPL_WRIST_FRAME_DIM,
+  SMPL_WRIST_ISAACLAB_INDICES,
+)
 
 _TOPIC = b"pose"
 _HEADER_SIZE = 1280
@@ -24,6 +30,7 @@ _DTYPES = {
 }
 _POSE_FIELDS = {"smpl_joints", "body_quat_w", "frame_index"}
 _HAND_FIELDS = ("left_hand_joints", "right_hand_joints")
+_OPTIONAL_FIELDS = {"joint_pos", *_HAND_FIELDS}
 
 
 @dataclass(frozen=True)
@@ -31,6 +38,16 @@ class SonicPose:
   indices: np.ndarray
   frames: np.ndarray
   hands: tuple[np.ndarray, np.ndarray] | None
+  wrist: np.ndarray | None = None
+
+  @property
+  def frames_with_wrist(self) -> np.ndarray:
+    wrist = (
+      np.zeros((len(self.frames), SMPL_WRIST_DIM), dtype=np.float32)
+      if self.wrist is None
+      else self.wrist
+    )
+    return np.concatenate((self.frames, wrist), axis=-1)
 
 
 def decode_sonic_pose(packet: bytes) -> SonicPose:
@@ -65,7 +82,7 @@ def decode_sonic_pose(packet: bytes) -> SonicPose:
     end = offset + count * _DTYPES[dtype].itemsize
     if end > len(packet):
       raise ValueError("Truncated SONIC pose payload")
-    if name in _POSE_FIELDS or name in _HAND_FIELDS:
+    if name in _POSE_FIELDS or name in _OPTIONAL_FIELDS:
       if name in fields:
         raise ValueError(f"Duplicate SONIC field: {name}")
       fields[name] = np.frombuffer(packet, _DTYPES[dtype], count, offset).reshape(shape)
@@ -109,7 +126,20 @@ def decode_sonic_pose(packet: bytes) -> SonicPose:
     and np.isfinite(right).all()
   ):
     hands = (left, right)
-  return SonicPose(indices, frames, hands)
+  joint_pos = fields.get("joint_pos")
+  wrist = None
+  min_joint_cols = max(SMPL_WRIST_ISAACLAB_INDICES) + 1
+  if (
+    joint_pos is not None
+    and joint_pos.ndim == 2
+    and joint_pos.shape[0] == n
+    and joint_pos.shape[1] >= min_joint_cols
+    and joint_pos.dtype.kind == "f"
+  ):
+    selected = joint_pos[:, SMPL_WRIST_ISAACLAB_INDICES].astype(np.float32, copy=True)
+    if np.isfinite(selected).all():
+      wrist = selected
+  return SonicPose(indices, frames, hands, wrist)
 
 
 def unpack_sonic_pose(packet: bytes) -> tuple[np.ndarray, np.ndarray]:
@@ -120,14 +150,18 @@ def unpack_sonic_pose(packet: bytes) -> tuple[np.ndarray, np.ndarray]:
 class SonicPoseWindow:
   """Collect the freshest contiguous sequence of 50 Hz SMPL frames."""
 
-  def __init__(self, stale_after: float = 0.25) -> None:
+  def __init__(
+    self, stale_after: float = 0.25, *, include_wrist: bool = False
+  ) -> None:
     self._stale_after = stale_after
+    self._include_wrist = include_wrist
+    self._frame_dim = SMPL_WRIST_FRAME_DIM if include_wrist else SMPL_FRAME_DIM
     self.generation = 0
     self.clear()
 
   def clear(self) -> None:
     self.generation += 1
-    self._frames = np.empty((0, SMPL_FRAME_DIM), dtype=np.float32)
+    self._frames = np.empty((0, self._frame_dim), dtype=np.float32)
     self.last_frame: int | None = None
     self._last_update = 0.0
 
@@ -146,7 +180,8 @@ class SonicPoseWindow:
         else int(np.searchsorted(indices, self.last_frame, side="right"))
       )
       if start < len(indices):
-        self._frames = np.concatenate((self._frames, pose.frames[start:]))[
+        source = pose.frames_with_wrist if self._include_wrist else pose.frames
+        self._frames = np.concatenate((self._frames, source[start:]))[
           -NUM_GOAL_FRAMES:
         ]
         self.last_frame = int(indices[-1])
@@ -157,7 +192,13 @@ class SonicPoseWindow:
 class SonicPoseStream:
   """Give the policy the latest contiguous goal window without blocking sim."""
 
-  def __init__(self, endpoint: str, stale_after: float = 0.25):
+  def __init__(
+    self,
+    endpoint: str,
+    stale_after: float = 0.25,
+    *,
+    include_wrist: bool = False,
+  ):
     self._socket = zmq.Context.instance().socket(zmq.SUB)
     self._socket.setsockopt(zmq.SUBSCRIBE, _TOPIC)
     self._socket.setsockopt(zmq.CONFLATE, 1)
@@ -167,7 +208,7 @@ class SonicPoseStream:
     except zmq.ZMQError:
       self.close()
       raise
-    self._window = SonicPoseWindow(stale_after)
+    self._window = SonicPoseWindow(stale_after, include_wrist=include_wrist)
 
   @property
   def last_frame(self) -> int | None:

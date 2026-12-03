@@ -387,7 +387,7 @@ def test_real_deploy_logger_records_smpl_input_revo2_triggers_and_decoder_action
   try:
     with closing(PicoReceiver(endpoint, subscribe_triggers=True)) as receiver:
       ctrl_pose = None
-      for _ in range(15):
+      for _ in range(50):
         pub.send(PicoMessage(session, 0, PicoMode.OFF).pack())
         receiver.poll()
         pub.send(

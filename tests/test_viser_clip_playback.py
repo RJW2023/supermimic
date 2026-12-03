@@ -109,7 +109,7 @@ def test_cci_viser_keeps_sim_history_until_the_pico_stream_restarts(tmp_path):
     actor_hidden_dims=(8,),
     dynamics_hidden_dims=(8,),
   )
-  window = np.zeros((10, 76), dtype=np.float32)
+  window = np.zeros((10, 82), dtype=np.float32)
   window[:, 72] = 1.0
   stream = SimpleNamespace(
     last_frame=9, pose_revision=1, latest_window=Mock(return_value=window)

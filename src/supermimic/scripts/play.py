@@ -42,7 +42,13 @@ from supermimic.scripts.viewers import (
   ViserMotionCommandCfg,
   create_wm_vis_model,
 )
-from supermimic.tasks.smpl import SMPL_FRAMES_FILE, load_smpl_frames
+from supermimic.tasks.env_cfgs import configure_g1_hand_model
+from supermimic.tasks.smpl import (
+  SMPL_FRAMES_FILE,
+  load_smpl_frames,
+  load_smpl_wrist_frames,
+)
+from supermimic.utils.g1_dex3 import infer_checkpoint_hand_model
 from supermimic.utils.wandb_artifacts import (
   download_artifact_cached,
   download_model_dir,
@@ -142,6 +148,7 @@ def play(task_id: str, cfg: PlayConfig) -> None:
   bundle = torch.load(
     model_dir / "world_model.pt", map_location="cpu", weights_only=True
   )
+  configure_g1_hand_model(env_cfg, infer_checkpoint_hand_model(bundle))
   actor_state = torch.load(
     model_dir / "actor.pt", map_location="cpu", weights_only=True
   )
@@ -198,7 +205,11 @@ def play(task_id: str, cfg: PlayConfig) -> None:
       try:
         from supermimic.utils.pico_input import PicoReceiver
 
-        pose_stream = PicoReceiver(cfg.pico_endpoint, accept_sonic_pose=True)
+        pose_stream = PicoReceiver(
+          cfg.pico_endpoint,
+          accept_sonic_pose=True,
+          include_wrist=runner_cfg.smpl_include_wrist,
+        )
       except ModuleNotFoundError as exc:
         if exc.name != "zmq":
           raise
@@ -225,13 +236,23 @@ def play(task_id: str, cfg: PlayConfig) -> None:
       if has_smpl and has_smpl_frames and pose_stream is None
       else None
     )
+    smpl_wrist_frames = (
+      load_smpl_wrist_frames(motion_source, motion, device)
+      if smpl_frames is not None and runner_cfg.smpl_include_wrist
+      else None
+    )
 
     wm = build_world_model(runner_cfg, env, device)
     wm.load_bundle(bundle)
     wm.dynamics.eval()
 
     actor = build_actor(
-      runner_cfg, wm, device, smpl_frames=smpl_frames, training=False
+      runner_cfg,
+      wm,
+      device,
+      smpl_frames=smpl_frames,
+      smpl_wrist_frames=smpl_wrist_frames,
+      training=False,
     )
     actor.load_state_dict(actor_state)
     actor.eval()

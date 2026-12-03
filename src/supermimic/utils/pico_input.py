@@ -45,8 +45,9 @@ class PicoReceiver:
     *,
     accept_sonic_pose: bool = False,
     subscribe_triggers: bool = False,
+    include_wrist: bool = False,
   ) -> None:
-    self._window = SonicPoseWindow(PICO_TIMEOUT)
+    self._window = SonicPoseWindow(PICO_TIMEOUT, include_wrist=include_wrist)
     self._sonic_stream: SonicPoseStream | None = None
     self._trigger_socket: zmq.Socket | None = None
     self._message: PicoMessage | None = None
@@ -62,7 +63,7 @@ class PicoReceiver:
       self._socket.connect(endpoint)
       if accept_sonic_pose:
         # With CONFLATE, subscribing to two topics on one socket can lose a filter.
-        self._sonic_stream = SonicPoseStream(endpoint)
+        self._sonic_stream = SonicPoseStream(endpoint, include_wrist=include_wrist)
       if subscribe_triggers:
         trigger_sock = zmq.Context.instance().socket(zmq.SUB)
         trigger_sock.setsockopt(zmq.SUBSCRIBE, HAND_TRIGGER_TOPIC)

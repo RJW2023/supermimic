@@ -11,6 +11,12 @@ from typing import TYPE_CHECKING
 import numpy as np
 import torch
 
+from supermimic.tasks.smpl import (
+  SMPL_FRAME_DIM,
+  SMPL_WRIST_FILE,
+  SMPL_WRIST_FRAME_DIM,
+)
+
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
 
@@ -23,6 +29,7 @@ class PicoTrajectoryRecorder:
       raise FileExistsError(f"Recording directory already exists: {self._record_dir}")
     self._g1: list[np.ndarray] = []
     self._smpl: list[np.ndarray] = []
+    self._smpl_wrist: list[np.ndarray] = []
     self._ends: list[int] = []
 
   def capture(self, env: ManagerBasedRlEnv, smpl_window: torch.Tensor) -> None:
@@ -47,11 +54,15 @@ class PicoTrajectoryRecorder:
 
   def append(self, g1: np.ndarray, smpl: np.ndarray) -> None:
     g1 = np.asarray(g1, dtype=np.float32)
-    smpl = np.asarray(smpl, dtype=np.float16)
-    if not np.isfinite(g1).all() or not np.isfinite(smpl).all():
+    smpl_arr = np.asarray(smpl, dtype=np.float32)
+    if not np.isfinite(g1).all() or not np.isfinite(smpl_arr).all():
       raise ValueError("Non-finite G1 or SMPL frame in PICO recording")
     self._g1.append(g1)
-    self._smpl.append(smpl)
+    if smpl_arr.shape[-1] == SMPL_WRIST_FRAME_DIM:
+      self._smpl.append(smpl_arr[:SMPL_FRAME_DIM].astype(np.float16))
+      self._smpl_wrist.append(smpl_arr[SMPL_FRAME_DIM:].astype(np.float32))
+    else:
+      self._smpl.append(smpl_arr.astype(np.float16))
 
   def finish_clip(self) -> None:
     if len(self._g1) > (self._ends[-1] if self._ends else 0):
@@ -78,6 +89,8 @@ class PicoTrajectoryRecorder:
       for name, data in zip(fields, arrays, strict=True):
         np.save(output / f"{name}.npy", data)
       np.save(output / "smpl_frames.npy", np.stack(self._smpl))
+      if len(self._smpl_wrist) == len(self._smpl):
+        np.save(output / SMPL_WRIST_FILE, np.stack(self._smpl_wrist))
       np.save(output / "motion_ends.npy", np.asarray(self._ends, dtype=np.int64))
       (output / "joint_names.json").write_text(json.dumps(self._joint_names))
       names = [f"pose_{i + 1:03d}" for i in range(len(self._ends))]
