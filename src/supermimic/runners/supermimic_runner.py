@@ -30,6 +30,10 @@ from supermimic.models import Dynamics, MultiEncoderAE, build_mlp
 from supermimic.replay_buffer import FieldSpec, ReplayBuffer
 from supermimic.representations import StateRepresentation, create_representation
 from supermimic.runners.exporter import export_actor_as_onnx
+from supermimic.runners.posture_oversampling import (
+  build_high_value_posture_prior,
+  format_posture_prior_summary,
+)
 from supermimic.runners.reset_sampling import ReturnSampler, ReturnSamplerCfg
 from supermimic.sim_context import SimContext
 from supermimic.tasks.smpl import (
@@ -600,6 +604,7 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
         smpl_wrist_frames = load_smpl_wrist_frames(
           self.motion_cmd.cfg.motion_file, self.motion, self.device
         )
+    self._smpl_frames = smpl_frames
     actor = build_actor(
       self.cfg,
       self._wm,
@@ -700,15 +705,56 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
         "MotionCommand external-mode support)"
       )
     if self.cfg.sampling_mode != "return":
+      if self.cfg.return_sampler.high_value_share > 0.0:
+        raise ValueError(
+          "return_sampler.high_value_share > 0 requires sampling_mode='return', "
+          f"got '{self.cfg.sampling_mode}'"
+        )
       return
+
+    prior_probs = None
+    high_value_mask = None
+    rs_cfg = self.cfg.return_sampler
+    if rs_cfg.high_value_share > 0.0:
+      prior_result = build_high_value_posture_prior(
+        self.motion,
+        self.motion_cmd.bin_count,
+        smpl_frames=getattr(self, "_smpl_frames", None),
+        category_weights=rs_cfg.high_value_weights,
+        lead_in_bins=rs_cfg.high_value_lead_in_bins,
+        lead_in_weight=rs_cfg.high_value_lead_in_weight,
+        device=self.device,
+      )
+      if prior_result is None:
+        if is_primary():
+          print(
+            "[WARN] High-value posture oversampling matched 0 bins; "
+            "falling back to standard ReturnSampler."
+          )
+      else:
+        prior_probs = prior_result.prior_probs
+        high_value_mask = prior_result.support_mask
+        if is_primary():
+          print(
+            format_posture_prior_summary(
+              prior_result,
+              rs_cfg.high_value_share,
+              rs_cfg.high_value_lead_in_bins,
+            )
+          )
+
     self._sampler = ReturnSampler(
-      cfg=self.cfg.return_sampler,
+      cfg=rs_cfg,
       bin_count=self.motion_cmd.bin_count,
       frame_count=self.motion.time_step_total,
       num_envs=self.env.num_envs,
       max_step_reward=self.wm_env.max_step_reward,
       device=self.device,
+      prior_probs=prior_probs,
+      high_value_mask=high_value_mask,
     )
+    if prior_probs is not None:
+      self.motion_cmd.set_sampling_distribution(self._sampler.initial_distribution())
 
   def step(self) -> int:
     with torch.inference_mode():
@@ -822,7 +868,7 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
     start_time = time.time()
     wm_learn_time = 0.0
     policy_learn_time = 0.0
-    loss_dict: dict[str, torch.Tensor] = {}
+    loss_dict: dict[str, float | torch.Tensor] = {}
     last_step = self.cfg.max_iterations - 1
     last_log_step = last_step // self.cfg.log_interval
     uploader = ThreadPoolExecutor(max_workers=1)
@@ -862,6 +908,8 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
       elapsed_time = time.time() - start_time
       total_train_time = wm_learn_time + policy_learn_time
       collect_time = elapsed_time - total_train_time
+      if self._sampler is not None and self._sampler.last_high_value_prob is not None:
+        loss_dict["Sampling/high_value_prob"] = self._sampler.last_high_value_prob
       self.logger.log(
         it=log_step,
         total_it=last_log_step + 1,
