@@ -25,10 +25,15 @@ from typing import Any
 
 import numpy as np
 
+from supermimic.representations import NUM_GOAL_FRAMES
+from supermimic.tasks.smpl import SMPL_FRAME_DIM
 from supermimic.utils.g1_dds_bridge import CONTROL_DT, G1_JOINTS, NUM_MOTORS
 from supermimic.utils.sonic_idle_policy import SONIC_DEFAULT_Q, SONIC_KD, SONIC_KP
 
 TOKEN_DIM = 64
+_SMPL_JOINT_HEADERS = [
+  f"smpl_j{j}_{axis}" for j in range(24) for axis in ("x", "y", "z")
+] + ["smpl_qw", "smpl_qx", "smpl_qy", "smpl_qz"]
 
 
 @dataclass(frozen=True)
@@ -40,6 +45,26 @@ class StepDiagnostics:
   gravity: np.ndarray
   blend: float
   effort_scale_min: float
+
+
+@dataclass(frozen=True)
+class SmplInputDiagnostics:
+  window: np.ndarray
+  reference: np.ndarray | None = None
+  pose_frame: int | None = None
+  pose_revision: int | None = None
+  pose_held: bool = False
+  pose_age_ms: float | None = None
+
+
+@dataclass(frozen=True)
+class Revo2TriggerDiagnostics:
+  left_trigger: float
+  right_trigger: float
+  left_closed: bool
+  right_closed: bool
+  trigger_age_ms: float | None = None
+  valid: bool = True
 
 
 def default_real_log_dir(prefix: str = "real_deploy") -> Path:
@@ -143,6 +168,20 @@ class RealDeployLogger:
     self._token_state: list[np.ndarray] = []
     self._ori6: list[np.ndarray] = []
     self._init_heading: list[np.ndarray] = []
+    self._smpl_valid: list[bool] = []
+    self._smpl_input: list[np.ndarray] = []
+    self._smpl_reference: list[np.ndarray] = []
+    self._smpl_window: list[np.ndarray] = []
+    self._pose_frame: list[int] = []
+    self._pose_revision: list[int] = []
+    self._pose_held: list[bool] = []
+    self._pose_age_ms: list[float] = []
+    self._trigger_valid: list[bool] = []
+    self._trigger_age_ms: list[float] = []
+    self._left_trigger: list[float] = []
+    self._right_trigger: list[float] = []
+    self._left_closed: list[bool] = []
+    self._right_closed: list[bool] = []
 
   def record_event(self, name: str, detail: str = "") -> None:
     now_mono = time.monotonic()
@@ -169,6 +208,8 @@ class RealDeployLogger:
     cmd_kd: Any,
     step_ms: float = 0.0,
     info: StepDiagnostics | None = None,
+    smpl_input: SmplInputDiagnostics | None = None,
+    revo2_trigger: Revo2TriggerDiagnostics | None = None,
   ) -> None:
     if self._t0_mono is None:
       self._t0_mono = tick
@@ -208,6 +249,56 @@ class RealDeployLogger:
       self._blend.append(1.0)
       self._effort_scale_min.append(1.0)
 
+    if smpl_input is not None:
+      win = np.asarray(smpl_input.window, dtype=np.float32)
+      if win.shape == (NUM_GOAL_FRAMES, SMPL_FRAME_DIM):
+        self._smpl_valid.append(True)
+        self._smpl_input.append(win[-1].copy())
+        self._smpl_window.append(win.astype(np.float16, copy=True))
+        self._smpl_reference.append(_vec(smpl_input.reference, SMPL_FRAME_DIM))
+        self._pose_frame.append(
+          -1 if smpl_input.pose_frame is None else int(smpl_input.pose_frame)
+        )
+        self._pose_revision.append(
+          -1 if smpl_input.pose_revision is None else int(smpl_input.pose_revision)
+        )
+        self._pose_held.append(bool(smpl_input.pose_held))
+        self._pose_age_ms.append(
+          -1.0 if smpl_input.pose_age_ms is None else float(smpl_input.pose_age_ms)
+        )
+      else:
+        smpl_input = None
+    if smpl_input is None:
+      self._smpl_valid.append(False)
+      self._smpl_input.append(np.zeros(SMPL_FRAME_DIM, dtype=np.float32))
+      self._smpl_reference.append(np.zeros(SMPL_FRAME_DIM, dtype=np.float32))
+      self._smpl_window.append(
+        np.zeros((NUM_GOAL_FRAMES, SMPL_FRAME_DIM), dtype=np.float16)
+      )
+      self._pose_frame.append(-1)
+      self._pose_revision.append(-1)
+      self._pose_held.append(False)
+      self._pose_age_ms.append(-1.0)
+
+    if revo2_trigger is not None:
+      self._trigger_valid.append(bool(revo2_trigger.valid))
+      self._trigger_age_ms.append(
+        -1.0
+        if revo2_trigger.trigger_age_ms is None
+        else float(revo2_trigger.trigger_age_ms)
+      )
+      self._left_trigger.append(float(revo2_trigger.left_trigger))
+      self._right_trigger.append(float(revo2_trigger.right_trigger))
+      self._left_closed.append(bool(revo2_trigger.left_closed))
+      self._right_closed.append(bool(revo2_trigger.right_closed))
+    else:
+      self._trigger_valid.append(False)
+      self._trigger_age_ms.append(-1.0)
+      self._left_trigger.append(0.0)
+      self._right_trigger.append(0.0)
+      self._left_closed.append(False)
+      self._right_closed.append(False)
+
   @property
   def frame_count(self) -> int:
     return len(self._mono_s)
@@ -246,6 +337,20 @@ class RealDeployLogger:
     ori6 = np.stack(self._ori6)
     init_heading = np.stack(self._init_heading)
     max_abs_q_err = np.max(np.abs(cmd_q - q), axis=1)
+    smpl_valid = np.asarray(self._smpl_valid, dtype=bool)
+    smpl_input = np.stack(self._smpl_input)
+    smpl_reference = np.stack(self._smpl_reference)
+    smpl_window = np.stack(self._smpl_window)
+    pose_frame = np.asarray(self._pose_frame, dtype=np.int64)
+    pose_revision = np.asarray(self._pose_revision, dtype=np.int64)
+    pose_held = np.asarray(self._pose_held, dtype=bool)
+    pose_age_ms = np.asarray(self._pose_age_ms, dtype=np.float32)
+    trigger_valid = np.asarray(self._trigger_valid, dtype=bool)
+    trigger_age_ms = np.asarray(self._trigger_age_ms, dtype=np.float32)
+    left_trigger = np.asarray(self._left_trigger, dtype=np.float32)
+    right_trigger = np.asarray(self._right_trigger, dtype=np.float32)
+    left_closed = np.asarray(self._left_closed, dtype=bool)
+    right_closed = np.asarray(self._right_closed, dtype=bool)
 
     phase_counts = dict(Counter(self._phases))
     meta = {
@@ -356,6 +461,72 @@ class RealDeployLogger:
       mono_ms,
       cmd_kd,
     )
+    with (self.log_dir / "smpl_input.csv").open("w", newline="") as handle:
+      writer = csv.writer(handle)
+      writer.writerow(
+        [
+          "index",
+          "time_ms",
+          "time_realtime_ms",
+          "time_monotonic_ms",
+          "ros_timestamp",
+          "smpl_valid",
+          "pose_frame",
+          "pose_revision",
+          "pose_held",
+          "pose_age_ms",
+          *_SMPL_JOINT_HEADERS,
+        ]
+      )
+      for idx in range(n):
+        writer.writerow(
+          [
+            idx,
+            f"{float(times_ms[idx]):.3f}",
+            f"{float(wall_ms[idx]):.3f}",
+            f"{float(mono_ms[idx]):.3f}",
+            "0.000000000",
+            int(smpl_valid[idx]),
+            int(pose_frame[idx]),
+            int(pose_revision[idx]),
+            int(pose_held[idx]),
+            f"{float(pose_age_ms[idx]):.3f}",
+            *(f"{float(v):.6f}" for v in smpl_input[idx]),
+          ]
+        )
+    with (self.log_dir / "revo2_trigger.csv").open("w", newline="") as handle:
+      writer = csv.writer(handle)
+      writer.writerow(
+        [
+          "index",
+          "time_ms",
+          "time_realtime_ms",
+          "time_monotonic_ms",
+          "ros_timestamp",
+          "trigger_valid",
+          "trigger_age_ms",
+          "left_trigger",
+          "right_trigger",
+          "left_closed",
+          "right_closed",
+        ]
+      )
+      for idx in range(n):
+        writer.writerow(
+          [
+            idx,
+            f"{float(times_ms[idx]):.3f}",
+            f"{float(wall_ms[idx]):.3f}",
+            f"{float(mono_ms[idx]):.3f}",
+            "0.000000000",
+            int(trigger_valid[idx]),
+            f"{float(trigger_age_ms[idx]):.3f}",
+            f"{float(left_trigger[idx]):.6f}",
+            f"{float(right_trigger[idx]):.6f}",
+            int(left_closed[idx]),
+            int(right_closed[idx]),
+          ]
+        )
     with (self.log_dir / "diagnostics.csv").open("w", newline="") as handle:
       writer = csv.writer(handle)
       writer.writerow(
@@ -379,6 +550,17 @@ class RealDeployLogger:
           "blend",
           "effort_scale_min",
           "max_abs_q_err",
+          "smpl_valid",
+          "pose_frame",
+          "pose_revision",
+          "pose_held",
+          "pose_age_ms",
+          "trigger_valid",
+          "trigger_age_ms",
+          "left_trigger",
+          "right_trigger",
+          "left_closed",
+          "right_closed",
         ]
       )
       for idx in range(n):
@@ -398,6 +580,17 @@ class RealDeployLogger:
             f"{float(blend[idx]):.4f}",
             f"{float(effort_scale_min[idx]):.4f}",
             f"{float(max_abs_q_err[idx]):.6f}",
+            int(smpl_valid[idx]),
+            int(pose_frame[idx]),
+            int(pose_revision[idx]),
+            int(pose_held[idx]),
+            f"{float(pose_age_ms[idx]):.3f}",
+            int(trigger_valid[idx]),
+            f"{float(trigger_age_ms[idx]):.3f}",
+            f"{float(left_trigger[idx]):.6f}",
+            f"{float(right_trigger[idx]):.6f}",
+            int(left_closed[idx]),
+            int(right_closed[idx]),
           ]
         )
 
@@ -426,6 +619,20 @@ class RealDeployLogger:
       init_heading=init_heading,
       blend=blend,
       effort_scale_min=effort_scale_min,
+      smpl_valid=smpl_valid,
+      smpl_input=smpl_input,
+      smpl_reference=smpl_reference,
+      smpl_window=smpl_window,
+      pose_frame=pose_frame,
+      pose_revision=pose_revision,
+      pose_held=pose_held,
+      pose_age_ms=pose_age_ms,
+      trigger_valid=trigger_valid,
+      trigger_age_ms=trigger_age_ms,
+      left_trigger=left_trigger,
+      right_trigger=right_trigger,
+      left_closed=left_closed,
+      right_closed=right_closed,
     )
     summary = ", ".join(f"{k}={v}" for k, v in phase_counts.items())
     print(

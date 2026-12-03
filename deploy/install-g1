@@ -1,7 +1,18 @@
 #!/usr/bin/env bash
 # Install the onboard CPU policy and Unitree DDS worker. No services are started.
+# Pass --with-revo2 to also install BrainCo Revo2 SDK (bc-stark-sdk==2.0.2).
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+with_revo2=0
+for arg in "$@"; do
+  case "$arg" in
+    --with-revo2) with_revo2=1 ;;
+    *)
+      echo "Usage: $0 [--with-revo2]" >&2
+      exit 2
+      ;;
+  esac
+done
 sonic=${SONIC_ROOT:-"$HOME/GR00T-WholeBodyControl"}
 export CYCLONEDDS_HOME=${CYCLONEDDS_HOME:-"$HOME/cyclonedds/install"}
 uv=${UV:-uv}
@@ -33,4 +44,8 @@ fi
 # Build the TensorRT 10 + CUDA Graph inference library when CUDA/TRT headers exist.
 if [[ -f /usr/local/cuda/include/cuda_runtime.h ]]; then
   ./deploy/build-trt
+fi
+
+if [[ "$with_revo2" -eq 1 ]]; then
+  "$uv" pip install --system-certs --python .venv/bin/python "bc-stark-sdk==2.0.2"
 fi

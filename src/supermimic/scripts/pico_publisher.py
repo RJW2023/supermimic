@@ -14,12 +14,30 @@ from uuid import uuid4
 import zmq
 
 from supermimic.utils.pico_protocol import (
-  PICO_TIMEOUT,
   PicoButtons,
   PicoMessage,
   PicoMode,
+  build_hand_trigger_message,
 )
 from supermimic.utils.sonic_preview import create_sonic_preview
+
+_STOP_FLUSH_BURSTS = 5
+_STOP_FLUSH_INTERVAL = 0.02
+_ROBOTICS_SERVICE_SCRIPT = "/opt/apps/roboticsservice/runService.sh"
+
+
+def _ensure_robotics_service() -> None:
+  """Start XRoboToolkit RoboticsServiceProcess only if it is not already running."""
+  running = subprocess.run(
+    ["pgrep", "-x", "RoboticsServiceProcess"],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    check=False,
+  )
+  if running.returncode == 0:
+    return
+  subprocess.run(["bash", _ROBOTICS_SERVICE_SCRIPT], check=True)
+  time.sleep(0.5)
 
 
 class _PoseCapture:
@@ -48,8 +66,12 @@ def run(
 
   if sonic.xrt is None:
     raise RuntimeError("Run this publisher with SONIC's .venv_teleop/bin/python")
+  sonic_torch = getattr(sonic, "torch", None)
+  if sonic_torch is not None and hasattr(sonic_torch, "set_num_threads"):
+    # Keep tiny CPU FK ops fast without starving the onboard G1 500 Hz DDS loop.
+    sonic_torch.set_num_threads(2)
   if start_service:
-    subprocess.run(["bash", "/opt/apps/roboticsservice/runService.sh"], check=True)
+    _ensure_robotics_service()
   sonic.xrt.init()
 
   buttons = PicoButtons()
@@ -82,15 +104,17 @@ def run(
         feedback.setsockopt(zmq.MAXMSGSIZE, 65536)
         feedback.setsockopt(zmq.SUBSCRIBE, TOPIC)
         feedback.connect(feedback_endpoint)
-        print(f"[PICO] Waiting for G1 state at {feedback_endpoint}.")
+        print(f"[PICO] Waiting for G1 state at {feedback_endpoint}.", flush=True)
       last_feedback = float("-inf")
       receiving_feedback = False
       publisher.setsockopt(zmq.LINGER, 0)
-      publisher.setsockopt(zmq.SNDHWM, 2)
+      publisher.setsockopt(zmq.SNDHWM, 8)
       publisher.bind(bind)
       reader.start()
+      get_controller_inputs = getattr(sonic, "get_controller_inputs", None)
       print(
-        f"[PICO] OFF. Waiting for XRoboToolkit body tracking. Publishing at {bind}."
+        f"[PICO] OFF. Waiting for XRoboToolkit body tracking. Publishing at {bind}.",
+        flush=True,
       )
       try:
         while True:
@@ -101,40 +125,64 @@ def run(
             fresh = now - last_feedback < 1.0
             if fresh != receiving_feedback:
               print(
-                "[PICO] G1 state received." if fresh else "[PICO] G1 state timed out."
+                "[PICO] G1 state received." if fresh else "[PICO] G1 state timed out.",
+                flush=True,
               )
               receiving_feedback = fresh
           sample = reader.get_latest()
-          tracking = (
-            sample is not None and now - sample["timestamp_monotonic"] < PICO_TIMEOUT
-          )
+          if get_controller_inputs is not None:
+            _, left_trigger, right_trigger, _, _ = get_controller_inputs()
+          else:
+            left_trigger = 0.0
+            right_trigger = 0.0
           prev_mode = buttons.mode
-          mode = buttons.update(sonic.get_abxy_buttons(), tracking, now)
-          stopping = buttons.stop_requested and mode != prev_mode
+          mode = buttons.update(sonic.get_abxy_buttons(), sample is not None, now)
+          stopping = mode == PicoMode.OFF and buttons.stop_requested and mode != prev_mode
           if mode != prev_mode:
             transition += 1
             capture.packet = b""
-            streamer.on_mode_exit()
+            if prev_mode == PicoMode.POSE:
+              streamer.on_mode_exit()
             if mode == PicoMode.PLANNER and prev_mode == PicoMode.OFF:
-              preview_pose.calibrate_now(sample["body_poses_np"])
+              if sample is not None:
+                preview_pose.calibrate_now(sample["body_poses_np"])
+              else:
+                print("[PICO] WARNING: No SMPL data available for calibration")
             if mode == PicoMode.POSE:
               streamer.reset_yaw()
-            print(f"[PICO] {mode.name}{' (idle)' if mode == PicoMode.PLANNER else ''}")
+            if stopping:
+              print("[PICO] OFF (stop chord). Exiting publisher.", flush=True)
+            else:
+              print(
+                f"[PICO] {mode.name}{' (idle)' if mode == PicoMode.PLANNER else ''}",
+                flush=True,
+              )
 
-          if tracking and (preview or mode == PicoMode.POSE) and not stopping:
+          if stopping:
+            stop_packet = PicoMessage(
+              session, transition, PicoMode.OFF, stop_requested=True
+            ).pack()
+            for idx in range(_STOP_FLUSH_BURSTS):
+              publisher.send(stop_packet)
+              if idx + 1 < _STOP_FLUSH_BURSTS:
+                time.sleep(_STOP_FLUSH_INTERVAL)
+            break
+
+          if sample is not None and (preview or mode == PicoMode.POSE):
             streamer.run_once()
-          packet = capture.packet if tracking and mode == PicoMode.POSE else b""
+          packet = capture.packet if mode == PicoMode.POSE else b""
           publisher.send(
             PicoMessage(
               session, transition, mode, packet, stop_requested=buttons.stop_requested
             ).pack()
           )
+          # Dedicated SONIC hand_trigger topic for BrainCo Revo2 hands; leaves
+          # supermimic.pico.v1 unchanged and streams in both PLANNER and POSE.
+          if mode != PicoMode.OFF:
+            publisher.send(build_hand_trigger_message(left_trigger, right_trigger))
           time.sleep(max(0.0, now + 0.02 - time.monotonic()))
       finally:
-        try:
-          publisher.send(PicoMessage(session, transition + 1, PicoMode.OFF).pack())
-        finally:
-          reader.stop()
+        reader.stop()
   except KeyboardInterrupt:
     pass
   finally:

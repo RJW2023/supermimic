@@ -3,12 +3,33 @@ set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 sdk="$root/.runtime/teleop/bin/python"
-streamer_ip=${PICO_HOST:-192.168.123.222}
-robot_ip=${G1_HOST:-192.168.123.164}
 export PYTHONPATH="$root/src${PYTHONPATH:+:$PYTHONPATH}"
 
+is_g1_host() {
+  if [[ -n "${G1_ONBOARD:-}" ]]; then
+    [[ "$G1_ONBOARD" == "1" ]]
+    return
+  fi
+  [[ "$(uname -m)" == "aarch64" ]]
+}
+
+resolve_sonic_root() {
+  if [[ -n "${SONIC_ROOT:-}" ]]; then
+    sonic="$SONIC_ROOT"
+  elif is_g1_host && [[ -d "$HOME/GR00T-WholeBodyControl" ]]; then
+    sonic="$HOME/GR00T-WholeBodyControl"
+  elif [[ -d "$HOME/reprod/SONIC/GR00T-WholeBodyControl" ]]; then
+    sonic="$HOME/reprod/SONIC/GR00T-WholeBodyControl"
+  elif [[ -d "$HOME/GR00T-WholeBodyControl" ]]; then
+    sonic="$HOME/GR00T-WholeBodyControl"
+  else
+    echo 'Set SONIC_ROOT to your GR00T-WholeBodyControl checkout.' >&2
+    exit 2
+  fi
+}
+
 resolve_real_env() {
-  sonic=${SONIC_ROOT:-"$HOME/GR00T-WholeBodyControl"}
+  resolve_sonic_root
   export CYCLONEDDS_HOME=${CYCLONEDDS_HOME:-"$HOME/cyclonedds/install"}
   export LD_LIBRARY_PATH="$CYCLONEDDS_HOME/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   nic=${G1_INTERFACE:-$(ip -o -4 addr show up | awk '$4 ~ /^192\.168\.123\./ {print $2}')}
@@ -53,7 +74,7 @@ run_replay() {
   if [[ "$encoder" == "g1" ]]; then
     default_ckpt="$root/checkpoints/acp-official-g1/logs/SuperMimic-GenCoord-G1/2026-11-27_19-49-36/step_60000"
   else
-    default_ckpt="$root/checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-27_19-49-34/step_60000"
+    default_ckpt="$root/checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-12-02_02-00-25/step_60000"
   fi
   ckpt_args=()
   if [[ "$has_checkpoint" -eq 0 ]]; then
@@ -70,11 +91,79 @@ case "${1:-}" in
   control)
     shift
     resolve_real_env
-    smpl_checkpoint="$root/checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-20_14-48-20"
+    default_ckpt="$root/checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-12-02_02-00-25/step_60000"
+    has_checkpoint=0
+    has_pico_endpoint=0
+    has_feedback_bind=0
+    remote_pico=0
+    remote_pico_ip=""
+    pass_args=()
+    args=("$@")
+    for ((i = 0; i < ${#args[@]}; i++)); do
+      arg="${args[$i]}"
+      if [[ "$arg" == "--remote-pico" ]]; then
+        remote_pico=1
+        if [[ $((i + 1)) -lt ${#args[@]} && "${args[$((i + 1))]}" != -* ]]; then
+          remote_pico_ip="${args[$((i + 1))]}"
+          i=$((i + 1))
+        fi
+      elif [[ "$arg" == --remote-pico=* ]]; then
+        remote_pico=1
+        remote_pico_ip="${arg#--remote-pico=}"
+      else
+        if [[ "$arg" == "--checkpoint" || "$arg" == --checkpoint=* || "$arg" == "--smpl-checkpoint" || "$arg" == --smpl-checkpoint=* ]]; then
+          has_checkpoint=1
+        elif [[ "$arg" == "--pico-endpoint" || "$arg" == --pico-endpoint=* ]]; then
+          has_pico_endpoint=1
+        elif [[ "$arg" == "--feedback-bind" || "$arg" == --feedback-bind=* ]]; then
+          has_feedback_bind=1
+        fi
+        pass_args+=("$arg")
+      fi
+    done
+
+    # Default to onboard G1 PICO over loopback (127.0.0.1) to eliminate the
+    # second Wi-Fi hop; pass --remote-pico [IP] or set PICO_HOST for local PC.
+    if [[ "$remote_pico" -eq 1 ]]; then
+      streamer_ip=${PICO_HOST:-${remote_pico_ip:-192.168.123.222}}
+      if [[ -n "${G1_HOST:-}" ]]; then
+        robot_ip="$G1_HOST"
+      elif [[ "$streamer_ip" == 192.168.123.* ]]; then
+        robot_ip="192.168.123.164"
+      else
+        robot_ip="0.0.0.0"
+      fi
+    elif [[ -n "${PICO_HOST:-}" ]]; then
+      streamer_ip="$PICO_HOST"
+      if [[ -n "${G1_HOST:-}" ]]; then
+        robot_ip="$G1_HOST"
+      elif [[ "$streamer_ip" == "127.0.0.1" ]]; then
+        robot_ip="127.0.0.1"
+      elif [[ "$streamer_ip" == 192.168.123.* ]]; then
+        robot_ip="192.168.123.164"
+      else
+        robot_ip="0.0.0.0"
+      fi
+    else
+      streamer_ip="127.0.0.1"
+      robot_ip=${G1_HOST:-127.0.0.1}
+    fi
+
+    ckpt_args=()
+    if [[ "$has_checkpoint" -eq 0 ]]; then
+      ckpt_args=(--smpl-checkpoint "$default_ckpt")
+    fi
+    endpoint_args=()
+    if [[ "$has_pico_endpoint" -eq 0 ]]; then
+      endpoint_args+=(--pico-endpoint "tcp://$streamer_ip:5556")
+    fi
+    if [[ "$has_feedback_bind" -eq 0 ]]; then
+      endpoint_args+=(--feedback-bind "tcp://$robot_ip:5557")
+    fi
     exec "$root/.venv/bin/python" -u -m supermimic.scripts.deploy_pico \
-      --sonic-root "$sonic" --smpl-checkpoint "$smpl_checkpoint" \
+      --sonic-root "$sonic" "${ckpt_args[@]}" \
       --backend trt \
-      --pico-endpoint "tcp://$streamer_ip:5556" --feedback-bind "tcp://$robot_ip:5557" "$@" \
+      "${endpoint_args[@]}" "${pass_args[@]}" \
       --target real --sdk-python "$sdk" --interface "$nic"
     ;;
   replay)
@@ -91,13 +180,51 @@ case "${1:-}" in
     ;;
   pico)
     shift
-    sonic=${SONIC_ROOT:-"$HOME/reprod/SONIC/GR00T-WholeBodyControl"}
+    resolve_sonic_root
+    has_bind=0
+    has_feedback=0
+    has_preview_flag=0
+    for arg in "$@"; do
+      if [[ "$arg" == "--bind" || "$arg" == --bind=* ]]; then
+        has_bind=1
+      elif [[ "$arg" == "--feedback-endpoint" || "$arg" == --feedback-endpoint=* ]]; then
+        has_feedback=1
+      elif [[ "$arg" == "--preview" || "$arg" == "--no-preview" ]]; then
+        has_preview_flag=1
+      fi
+    done
+
+    preview_args=()
+    if is_g1_host; then
+      streamer_ip=${PICO_HOST:-127.0.0.1}
+      robot_ip=${G1_HOST:-127.0.0.1}
+      if [[ "$has_preview_flag" -eq 0 ]]; then
+        preview_args=(--no-preview)
+      fi
+      wifi_ip=$(ip -o -4 addr show up 2>/dev/null | awk '$2 ~ /^wl/ {sub(/\/.*/, "", $4); print $4; exit}')
+      if [[ -n "$wifi_ip" ]]; then
+        echo "[PICO] Onboard G1 mode (headless). Connect PICO XRoboToolkit App to G1 Wi-Fi IP: $wifi_ip"
+      fi
+    else
+      streamer_ip=${PICO_HOST:-192.168.123.222}
+      robot_ip=${G1_HOST:-192.168.123.164}
+      if [[ "$has_preview_flag" -eq 0 && -z "${DISPLAY:-}" && -z "${WAYLAND_DISPLAY:-}" ]]; then
+        preview_args=(--no-preview)
+      fi
+    fi
+
+    endpoint_args=()
+    if [[ "$has_bind" -eq 0 ]]; then
+      endpoint_args+=(--bind "tcp://$streamer_ip:5556")
+    fi
+    if [[ "$has_feedback" -eq 0 ]]; then
+      endpoint_args+=(--feedback-endpoint "tcp://$robot_ip:5557")
+    fi
     exec "$sonic/.venv_teleop/bin/python" -u -m supermimic.scripts.pico_publisher \
-      --sonic-root "$sonic" --bind "tcp://$streamer_ip:5556" \
-      --feedback-endpoint "tcp://$robot_ip:5557" "$@"
+      --sonic-root "$sonic" "${endpoint_args[@]}" "${preview_args[@]}" "$@"
     ;;
   *)
-    echo "Usage: $0 {control|replay|replay-g1|build-trt|pico} [options]" >&2
+    echo "Usage: $0 {control|pico|replay|replay-g1|build-trt} [options]" >&2
     exit 2
     ;;
 esac

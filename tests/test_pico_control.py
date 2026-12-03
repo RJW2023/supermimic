@@ -26,30 +26,36 @@ def test_pico_buttons_only_toggle_planner_and_pose_until_stopped():
   assert buttons.update(POSE_CHORD, True, 0.0) == PicoMode.OFF
   assert buttons.update(POSE_CHORD, True, 0.2) == PicoMode.OFF
   assert buttons.update(FOUR, True, 0.3) == PicoMode.PLANNER
-  # Holding or partially releasing the four-button chord must not enter pose.
+  # Holding or partially releasing A+B+X+Y into A+X must not trigger POSE
+  # because ax_pressed was already True (rising-edge detection matches SONIC).
   assert buttons.update(FOUR, True, 0.4) == PicoMode.PLANNER
   assert buttons.update(POSE_CHORD, True, 0.6) == PicoMode.PLANNER
-  assert buttons.update(POSE_CHORD, True, 0.8) == PicoMode.PLANNER
-  assert buttons.update(RELEASED, True, 0.9) == PicoMode.PLANNER
+  assert buttons.update(RELEASED, True, 0.7) == PicoMode.PLANNER
 
-  assert buttons.update(POSE_CHORD, True, 1.0) == PicoMode.PLANNER
-  assert buttons.update(POSE_CHORD, True, 1.1) == PicoMode.POSE
-  assert buttons.update(POSE_CHORD, True, 1.2) == PicoMode.POSE
-  assert buttons.update(RELEASED, True, 1.3) == PicoMode.POSE
-  assert buttons.update(POSE_CHORD, True, 1.4) == PicoMode.POSE
-  assert buttons.update(POSE_CHORD, True, 1.5) == PicoMode.PLANNER
-  assert buttons.update(RELEASED, True, 1.6) == PicoMode.PLANNER
+  # Immediate rising-edge toggle PLANNER <-> POSE on A+X (no 0.08 s hold delay).
+  assert buttons.update(POSE_CHORD, True, 1.0) == PicoMode.POSE
+  assert buttons.update(POSE_CHORD, True, 1.02) == PicoMode.POSE
+  # Tracking blips never auto-drop POSE or PLANNER to OFF (matches SONIC).
+  assert buttons.update(RELEASED, False, 1.04) == PicoMode.POSE
+  assert buttons.update(POSE_CHORD, True, 1.06) == PicoMode.PLANNER
+  assert buttons.update(RELEASED, False, 1.08) == PicoMode.PLANNER
 
-  assert buttons.update(POSE_CHORD, True, 1.7) == PicoMode.PLANNER
-  assert buttons.update(FOUR, True, 1.74) == PicoMode.OFF
+  # Even if A+X lands one tick before B+Y while pressing A+B+X+Y,
+  # the rising edge of four-button chord immediately stops from POSE -> OFF.
+  assert buttons.update(POSE_CHORD, True, 1.7) == PicoMode.POSE
+  assert buttons.update(FOUR, True, 1.72) == PicoMode.OFF
   assert buttons.stop_requested
   assert buttons.update(FOUR, False, 2.0) == PicoMode.OFF
   assert buttons.update(FOUR, True, 2.1) == PicoMode.OFF
-  buttons.update(RELEASED, True, 2.2)
-  assert buttons.update(FOUR, True, 2.3) == PicoMode.PLANNER
+
+  # Partial release of B+Y resets four-button edge; next A+B+X+Y starts PLANNER
+  # (even if tracking is absent, matching SONIC) and a 2nd A+B+X+Y from PLANNER stops.
+  assert buttons.update(POSE_CHORD, True, 2.2) == PicoMode.OFF
+  assert buttons.update(FOUR, False, 2.3) == PicoMode.PLANNER
   assert not buttons.stop_requested
-  assert buttons.update(RELEASED, False, 2.4) == PicoMode.OFF
-  assert not buttons.stop_requested
+  assert buttons.update(RELEASED, True, 2.4) == PicoMode.PLANNER
+  assert buttons.update(FOUR, True, 2.5) == PicoMode.OFF
+  assert buttons.stop_requested
 
 
 def test_receiver_reports_only_a_new_stop_chord():
@@ -82,7 +88,7 @@ def test_receiver_reports_only_a_new_stop_chord():
     )
 
 
-def test_pico_restarts_with_a_new_contiguous_window_and_latches_on_pose_loss():
+def test_pico_holds_last_pose_and_planner_on_timeout_until_explicit_stop():
   pytest.importorskip("zmq")
   from supermimic.utils.pico_input import PicoReceiver
   from tests.test_sonic_pose import _pose_packet
@@ -91,6 +97,7 @@ def test_pico_restarts_with_a_new_contiguous_window_and_latches_on_pose_loss():
   idle = PicoMessage(session, 1, PicoMode.PLANNER)
   with closing(PicoReceiver(f"inproc://test-managed-pico-{uuid4().hex}")) as receiver:
     update = receiver._update
+    # Must observe OFF in the session before accepting active modes.
     assert update(idle, 1.0).mode == PicoMode.OFF
     assert update(PicoMessage(session, 0, PicoMode.OFF), 1.01).mode == PicoMode.OFF
     # A restarted publisher starts with OFF in its own session.
@@ -99,24 +106,283 @@ def test_pico_restarts_with_a_new_contiguous_window_and_latches_on_pose_loss():
     assert (
       update(PicoMessage(session, 1, PicoMode.PLANNER), 1.03).mode == PicoMode.PLANNER
     )
+    # Heartbeat gap while in PLANNER keeps standing instead of dropping to OFF.
+    assert update(None, 1.03 + PICO_TIMEOUT * 4).mode == PicoMode.PLANNER
+
     partial = PicoMessage(session, 2, PicoMode.POSE, _pose_packet(0, 5))
-    assert update(partial, 1.04).mode == PicoMode.PLANNER
+    assert update(partial, 2.2).mode == PicoMode.PLANNER
     full = PicoMessage(session, 2, PicoMode.POSE, _pose_packet(5, 5))
-    control = update(PicoMessage.unpack(full.pack()), 1.14)
+    control = update(PicoMessage.unpack(full.pack()), 2.24)
     assert control.mode == PicoMode.POSE
     assert control.window is not None and control.window.shape == (10, 76)
-    assert update(full, 1.14 + PICO_TIMEOUT / 2).mode == PicoMode.POSE
-    assert update(full, 1.15 + PICO_TIMEOUT).mode == PicoMode.OFF
-    assert (
-      update(PicoMessage(session, 2, PicoMode.POSE, _pose_packet(10, 10)), 1.5).mode
-      == PicoMode.OFF
+    rev0 = control.pose_revision
+
+    # Pose jitter/pause > PICO_TIMEOUT holds the last frame frozen (SONIC-aligned),
+    # never dropping to OFF damping.
+    held = update(full, 2.25 + PICO_TIMEOUT * 2)
+    assert held.mode == PicoMode.POSE
+    assert held.pose_revision == rev0
+    assert held.window is not None
+    np.testing.assert_array_equal(held.window[:, 3], np.full(10, 9.0, dtype=np.float32))
+
+    # Resuming with fresh pose frames seamlessly updates the window & revision.
+    resumed = update(PicoMessage(session, 2, PicoMode.POSE, _pose_packet(20, 10)), 3.0)
+    assert resumed.mode == PicoMode.POSE
+    assert resumed.pose_revision != rev0
+    np.testing.assert_array_equal(
+      resumed.window[:, 3], np.arange(20, 30, dtype=np.float32)
     )
-    assert update(PicoMessage(session, 3, PicoMode.OFF), 1.51).mode == PicoMode.OFF
-    assert (
-      update(PicoMessage(session, 4, PicoMode.PLANNER), 1.52).mode == PicoMode.PLANNER
+
+    # Explicit 2nd A+B+X+Y stop chord returns OFF + stop_requested=True even after a gap.
+    stop = update(PicoMessage(session, 3, PicoMode.OFF, stop_requested=True), 4.0)
+    assert stop.mode == PicoMode.OFF and stop.stop_requested
+
+
+def test_pico_publisher_exits_and_flushes_stop_chord_on_second_abxy(
+  monkeypatch, tmp_path
+):
+  zmq = pytest.importorskip("zmq")
+  import sys
+  import types
+
+  from supermimic.scripts import pico_publisher
+  from supermimic.utils.pico_input import PicoReceiver
+
+  sonic_root = tmp_path / "sonic"
+  script_path = sonic_root / "gear_sonic/scripts/pico_manager_thread_server.py"
+  script_path.parent.mkdir(parents=True)
+  script_path.write_text("# stub\n")
+
+  button_seq = iter([
+    RELEASED,
+    FOUR,      # 1st A+B+X+Y -> PLANNER
+    RELEASED,
+    POSE_CHORD,  # A+X -> POSE
+    RELEASED,
+    FOUR,      # 2nd A+B+X+Y -> OFF (stop_requested=True) + exit
+  ])
+  xrt_closed = []
+  preview_closed = []
+  calibrated = []
+  reader_stopped = []
+
+  class _FakeReader:
+    def start(self):
+      pass
+
+    def stop(self):
+      reader_stopped.append(True)
+
+    def get_latest(self):
+      return {"body_poses_np": np.zeros((24, 7), dtype=np.float32), "timestamp_monotonic": 0.0}
+
+  class _FakeStreamer:
+    def __init__(self, **kwargs):
+      self._socket = kwargs["socket"]
+
+    def on_mode_exit(self):
+      pass
+
+    def reset_yaw(self):
+      pass
+
+    def run_once(self):
+      pass
+
+  fake_sonic = types.ModuleType("gear_sonic.scripts.pico_manager_thread_server")
+  fake_sonic.xrt = SimpleNamespace(init=lambda: None, close=lambda: xrt_closed.append(True))
+  fake_sonic.PicoReader = _FakeReader
+  fake_sonic.PoseStreamer = _FakeStreamer
+  fake_sonic.get_abxy_buttons = lambda: next(button_seq, RELEASED)
+  fake_sonic.get_controller_inputs = lambda: (False, 0.75, 0.25, 0.0, 0.0)
+
+  fake_pkg = types.ModuleType("gear_sonic")
+  fake_scripts = types.ModuleType("gear_sonic.scripts")
+  fake_scripts.pico_manager_thread_server = fake_sonic
+  fake_pkg.scripts = fake_scripts
+
+  monkeypatch.setitem(sys.modules, "gear_sonic", fake_pkg)
+  monkeypatch.setitem(sys.modules, "gear_sonic.scripts", fake_scripts)
+  monkeypatch.setitem(
+    sys.modules, "gear_sonic.scripts.pico_manager_thread_server", fake_sonic
+  )
+  monkeypatch.setattr(
+    pico_publisher,
+    "create_sonic_preview",
+    lambda sonic, preview: SimpleNamespace(
+      calibrate_now=lambda arr: calibrated.append(arr),
+      close=lambda: preview_closed.append(True),
+    ),
+  )
+  monkeypatch.setattr(pico_publisher.time, "sleep", lambda _: None)
+  monkeypatch.chdir(tmp_path)
+
+  from supermimic.utils.pico_protocol import HAND_TRIGGER_TOPIC, PICO_TOPIC
+  from supermimic.utils.revo2_trigger_bridge import decode_trigger_message
+
+  sent_messages: list[PicoMessage] = []
+  sent_triggers: list[tuple[float, float]] = []
+  orig_socket = zmq.Context.socket
+
+  class _CapturingPub:
+    def __init__(self):
+      self.bound = None
+
+    def __enter__(self):
+      return self
+
+    def __exit__(self, *args):
+      pass
+
+    def setsockopt(self, *args):
+      pass
+
+    def bind(self, addr):
+      self.bound = addr
+
+    def send(self, packet: bytes):
+      if packet.startswith(PICO_TOPIC):
+        sent_messages.append(PicoMessage.unpack(packet))
+      elif packet.startswith(HAND_TRIGGER_TOPIC):
+        sample = decode_trigger_message(packet)
+        assert sample is not None
+        sent_triggers.append((sample.left, sample.right))
+      else:
+        raise AssertionError(f"Unexpected ZMQ topic packet: {packet[:24]!r}")
+
+  monkeypatch.setattr(
+    zmq.Context, "socket", lambda self, kind: _CapturingPub() if kind == zmq.PUB else orig_socket(self, kind)
+  )
+
+  pico_publisher.run(sonic_root, "inproc://fake-pub", preview=False, start_service=False)
+
+  assert len(calibrated) == 1
+  assert reader_stopped == [True]
+  assert preview_closed == [True]
+  assert xrt_closed == [True]
+  # Must transition OFF -> PLANNER -> POSE -> OFF(stop_requested=True) and exit cleanly
+  # without overwriting the stop burst with a non-stop OFF packet.
+  modes = [(m.transition, m.mode, m.stop_requested) for m in sent_messages]
+  assert modes[0] == (0, PicoMode.OFF, False)
+  assert (1, PicoMode.PLANNER, False) in modes
+  assert (2, PicoMode.POSE, False) in modes
+  assert modes[-1] == (3, PicoMode.OFF, True)
+  assert sum(1 for m in sent_messages if m.stop_requested) == pico_publisher._STOP_FLUSH_BURSTS
+  # Dedicated hand_trigger packets stream only during active modes (PLANNER & POSE), never in OFF.
+  active_ticks = sum(1 for m in sent_messages if m.mode != PicoMode.OFF)
+  assert len(sent_triggers) == active_ticks
+  assert all(left == pytest.approx(0.75) and right == pytest.approx(0.25) for left, right in sent_triggers)
+
+  # Feed the exact published sequence into PicoReceiver and verify stop_requested fires!
+  with closing(PicoReceiver(f"inproc://test-e2e-pub-{uuid4().hex}")) as receiver:
+    stop_seen = False
+    for idx, msg in enumerate(sent_messages):
+      ctrl = receiver._update(msg, 10.0 + idx * 0.02)
+      if ctrl.stop_requested:
+        stop_seen = True
+    assert stop_seen
+
+
+def test_ensure_robotics_service_skips_when_already_running(monkeypatch):
+  from supermimic.scripts import pico_publisher
+
+  calls = []
+
+  def fake_run(cmd, **kwargs):
+    del kwargs
+    calls.append(cmd)
+    if cmd[0] == "pgrep":
+      return SimpleNamespace(returncode=0 if len(calls) == 1 else 1)
+    return SimpleNamespace(returncode=0)
+
+  monkeypatch.setattr(pico_publisher.subprocess, "run", fake_run)
+  monkeypatch.setattr(pico_publisher.time, "sleep", lambda _: None)
+
+  # Already running -> only pgrep, no runService.sh invocation.
+  pico_publisher._ensure_robotics_service()
+  assert calls == [["pgrep", "-x", "RoboticsServiceProcess"]]
+
+  # Not running -> pgrep followed by runService.sh.
+  pico_publisher._ensure_robotics_service()
+  assert calls[-1] == ["bash", pico_publisher._ROBOTICS_SERVICE_SCRIPT]
+
+
+def test_deploy_g1_script_supports_onboard_and_remote_pico_modes(tmp_path):
+  import os
+  import shutil
+  import subprocess
+  from pathlib import Path
+
+  repo_root = Path(__file__).resolve().parents[1]
+  fake_root = tmp_path / "supermimic"
+  (fake_root / "deploy").mkdir(parents=True)
+  shutil.copy2(repo_root / "deploy/g1", fake_root / "deploy/g1")
+
+  stub_script = '#!/usr/bin/env python3\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n'
+  for rel in (".venv/bin/python", ".runtime/teleop/bin/python"):
+    py = fake_root / rel
+    py.parent.mkdir(parents=True, exist_ok=True)
+    py.write_text(stub_script)
+    py.chmod(0o755)
+
+  sonic_root = tmp_path / "GR00T-WholeBodyControl"
+  sonic_py = sonic_root / ".venv_teleop/bin/python"
+  sonic_py.parent.mkdir(parents=True, exist_ok=True)
+  sonic_py.write_text(stub_script)
+  sonic_py.chmod(0o755)
+
+  # Pick any real non-lo net interface present on this host for G1_INTERFACE check.
+  net_ifaces = [name for name in os.listdir("/sys/class/net") if name != "lo"]
+  assert net_ifaces
+  iface = net_ifaces[0]
+
+  def invoke(args: list[str], extra_env: dict[str, str]) -> list[str]:
+    env = {
+      "PATH": os.environ["PATH"],
+      "HOME": str(tmp_path),
+      "SONIC_ROOT": str(sonic_root),
+      "G1_INTERFACE": iface,
+      **extra_env,
+    }
+    proc = subprocess.run(
+      [str(fake_root / "deploy/g1"), *args],
+      env=env,
+      capture_output=True,
+      text=True,
+      check=True,
     )
-    assert update(None, 1.53 + PICO_TIMEOUT).mode == PicoMode.OFF
-    assert update(PicoMessage(session, 4, PicoMode.PLANNER), 1.81).mode == PicoMode.OFF
+    # Last stdout line is the stubbed python argv JSON.
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+  # 1) Onboard G1 defaults: control & pico talk over loopback 127.0.0.1, pico is headless.
+  ctrl_onboard = invoke(["control", "--hand-type", "revo2"], {"G1_ONBOARD": "1"})
+  assert "--pico-endpoint" in ctrl_onboard
+  assert ctrl_onboard[ctrl_onboard.index("--pico-endpoint") + 1] == "tcp://127.0.0.1:5556"
+  assert ctrl_onboard[ctrl_onboard.index("--feedback-bind") + 1] == "tcp://127.0.0.1:5557"
+  assert "--hand-type" in ctrl_onboard and "revo2" in ctrl_onboard
+
+  pico_onboard = invoke(["pico"], {"G1_ONBOARD": "1", "DISPLAY": ":0"})
+  assert pico_onboard[pico_onboard.index("--bind") + 1] == "tcp://127.0.0.1:5556"
+  assert pico_onboard[pico_onboard.index("--feedback-endpoint") + 1] == "tcp://127.0.0.1:5557"
+  assert "--no-preview" in pico_onboard
+
+  # 2) Preserved remote PC mode (wired default and explicit Wi-Fi IP).
+  ctrl_remote_wired = invoke(["control", "--remote-pico"], {"G1_ONBOARD": "1"})
+  assert ctrl_remote_wired[ctrl_remote_wired.index("--pico-endpoint") + 1] == "tcp://192.168.123.222:5556"
+  assert ctrl_remote_wired[ctrl_remote_wired.index("--feedback-bind") + 1] == "tcp://192.168.123.164:5557"
+
+  ctrl_remote_wifi = invoke(["control", "--remote-pico", "192.168.5.8"], {"G1_ONBOARD": "1"})
+  assert ctrl_remote_wifi[ctrl_remote_wifi.index("--pico-endpoint") + 1] == "tcp://192.168.5.8:5556"
+  assert ctrl_remote_wifi[ctrl_remote_wifi.index("--feedback-bind") + 1] == "tcp://0.0.0.0:5557"
+
+  # 3) Local PC pico keeps wired defaults and preview when DISPLAY is set.
+  pico_local = invoke(["pico"], {"G1_ONBOARD": "0", "DISPLAY": ":0"})
+  assert pico_local[pico_local.index("--bind") + 1] == "tcp://192.168.123.222:5556"
+  assert pico_local[pico_local.index("--feedback-endpoint") + 1] == "tcp://192.168.123.164:5557"
+  assert "--no-preview" not in pico_local
+
+  pico_local_headless = invoke(["pico"], {"G1_ONBOARD": "0"})
+  assert "--no-preview" in pico_local_headless
 
 
 def test_planner_ignores_live_hand_targets_from_pose_packets():

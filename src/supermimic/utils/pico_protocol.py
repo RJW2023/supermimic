@@ -2,14 +2,35 @@
 
 from __future__ import annotations
 
+import json
 import struct
 from dataclasses import dataclass
 from enum import IntEnum
 
 PICO_TOPIC = b"supermimic.pico.v1 "
+HAND_TRIGGER_TOPIC = b"hand_trigger"
+HAND_TRIGGER_HEADER_SIZE = 1280
 PICO_TIMEOUT = 0.25
 _HEADER = struct.Struct("!16sQB")
 _STOP_PAYLOAD = b"\x01"  # Reserved in the OFF packet; POSE payloads are unchanged.
+_HAND_TRIGGER_HEADER = json.dumps(
+  {
+    "v": 1,
+    "endian": "le",
+    "count": 1,
+    "fields": [
+      {"name": "left_trigger", "dtype": "f32", "shape": [1]},
+      {"name": "right_trigger", "dtype": "f32", "shape": [1]},
+    ],
+  },
+  separators=(",", ":"),
+).encode("utf-8").ljust(HAND_TRIGGER_HEADER_SIZE, b"\x00")
+
+
+def build_hand_trigger_message(left_trigger: float, right_trigger: float) -> bytes:
+  """Build SONIC's ``hand_trigger`` ZMQ packet for BrainCo Revo2 hands."""
+  payload = struct.pack("<ff", float(left_trigger), float(right_trigger))
+  return HAND_TRIGGER_TOPIC + _HAND_TRIGGER_HEADER + payload
 
 
 class PicoMode(IntEnum):
@@ -45,48 +66,52 @@ class PicoMessage:
 
 
 class PicoButtons:
-  """Translate controller chords into OFF, PLANNER (idle), and POSE."""
+  """Translate controller chords into OFF, PLANNER (idle), and POSE (SONIC-aligned).
+
+  Matches GEAR-SONIC ``pico_manager_thread_server.py`` rising-edge logic without
+  the VR_3PT / PLANNER_FROZEN_UPPER_BODY / POSE_PAUSE modes:
+  - OFF + rising edge of A+B+X+Y -> PLANNER (idle)
+  - PLANNER / POSE + rising edge of A+B+X+Y -> OFF (stop_requested=True, exit)
+  - PLANNER <-> POSE on rising edge of A+X
+  - Never auto-drops to OFF on tracking blips.
+  """
 
   def __init__(self) -> None:
     self.mode = PicoMode.OFF
     self.stop_requested = False
-    self._four_consumed = False
-    self._ax_consumed = False
-    self._ax_since: float | None = None
+    self._prev_ax = False
+    self._prev_four = False
 
   def update(
-    self, buttons: tuple[bool, bool, bool, bool], tracking: bool, now: float
+    self,
+    buttons: tuple[bool, bool, bool, bool],
+    tracking: bool = True,
+    now: float = 0.0,
   ) -> PicoMode:
+    del tracking, now
     a, b, x, y = buttons
     ax = a and x
-    four = all(buttons)
-    if not any(buttons):
-      self._four_consumed = False
-    if not ax:
-      self._ax_consumed = False
-      self._ax_since = None
+    four = a and b and x and y
+    new_mode = self.mode
 
-    if four and not self._four_consumed and (tracking or self.mode != PicoMode.OFF):
-      self.stop_requested = self.mode != PicoMode.OFF
-      self.mode = PicoMode.OFF if self.stop_requested else PicoMode.PLANNER
-      self._four_consumed = True
-      self._ax_consumed = True
-    elif not tracking:
-      self.mode = PicoMode.OFF
-      self._ax_consumed = ax
-      self._four_consumed |= four
-    elif four:
-      self._ax_consumed = True
-    elif b or y:
-      self._ax_since = None
-    elif ax and not self._ax_consumed:
-      if self._ax_since is None:
-        self._ax_since = now
-      # Give the four-button chord time to settle before accepting A + X.
-      if now - self._ax_since >= 0.08:
-        if self.mode != PicoMode.OFF:
-          self.mode = (
-            PicoMode.POSE if self.mode == PicoMode.PLANNER else PicoMode.PLANNER
-          )
-        self._ax_consumed = True
+    if self.mode == PicoMode.OFF:
+      if four and not self._prev_four:
+        new_mode = PicoMode.PLANNER
+        self.stop_requested = False
+    elif self.mode == PicoMode.PLANNER:
+      if four and not self._prev_four:
+        new_mode = PicoMode.OFF
+        self.stop_requested = True
+      elif ax and not self._prev_ax:
+        new_mode = PicoMode.POSE
+    elif self.mode == PicoMode.POSE:
+      if four and not self._prev_four:
+        new_mode = PicoMode.OFF
+        self.stop_requested = True
+      elif ax and not self._prev_ax:
+        new_mode = PicoMode.PLANNER
+
+    self.mode = new_mode
+    self._prev_ax = ax
+    self._prev_four = four
     return self.mode

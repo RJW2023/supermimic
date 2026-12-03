@@ -8,12 +8,15 @@ from dataclasses import dataclass
 import numpy as np
 import zmq
 
+from supermimic.representations import NUM_GOAL_FRAMES
 from supermimic.utils.pico_protocol import (
+  HAND_TRIGGER_TOPIC,
   PICO_TIMEOUT,
   PICO_TOPIC,
   PicoMessage,
   PicoMode,
 )
+from supermimic.utils.revo2_trigger_bridge import TriggerSample, decode_trigger_message
 from supermimic.utils.sonic_pose import (
   SonicPoseStream,
   SonicPoseWindow,
@@ -28,15 +31,28 @@ class PicoControl:
   hands: tuple[np.ndarray, np.ndarray] | None = None
   pose_revision: int | None = None
   stop_requested: bool = False
+  pose_frame: int | None = None
+  pose_held: bool = False
+  pose_age_ms: float | None = None
+  triggers: tuple[float, float] | None = None
+  trigger_age_ms: float | None = None
 
 
 class PicoReceiver:
-  def __init__(self, endpoint: str, *, accept_sonic_pose: bool = False) -> None:
+  def __init__(
+    self,
+    endpoint: str,
+    *,
+    accept_sonic_pose: bool = False,
+    subscribe_triggers: bool = False,
+  ) -> None:
     self._window = SonicPoseWindow(PICO_TIMEOUT)
     self._sonic_stream: SonicPoseStream | None = None
+    self._trigger_socket: zmq.Socket | None = None
     self._message: PicoMessage | None = None
-    self._last_seen = 0.0
     self._observed_off = False
+    self._last_triggers: tuple[float, float] | None = None
+    self._last_trigger_time: float | None = None
     self._clear_pose()
     self._socket = zmq.Context.instance().socket(zmq.SUB)
     self._socket.setsockopt(zmq.SUBSCRIBE, PICO_TOPIC)
@@ -47,6 +63,13 @@ class PicoReceiver:
       if accept_sonic_pose:
         # With CONFLATE, subscribing to two topics on one socket can lose a filter.
         self._sonic_stream = SonicPoseStream(endpoint)
+      if subscribe_triggers:
+        trigger_sock = zmq.Context.instance().socket(zmq.SUB)
+        trigger_sock.setsockopt(zmq.SUBSCRIBE, HAND_TRIGGER_TOPIC)
+        trigger_sock.setsockopt(zmq.CONFLATE, 1)
+        trigger_sock.setsockopt(zmq.MAXMSGSIZE, 65536)
+        trigger_sock.connect(endpoint)
+        self._trigger_socket = trigger_sock
     except zmq.ZMQError:
       self.close()
       raise
@@ -55,6 +78,9 @@ class PicoReceiver:
     self._socket.close(linger=0)
     if self._sonic_stream is not None:
       self._sonic_stream.close()
+    if self._trigger_socket is not None:
+      self._trigger_socket.close(linger=0)
+      self._trigger_socket = None
 
   @property
   def _raw_stream(self) -> SonicPoseStream | None:
@@ -71,7 +97,7 @@ class PicoReceiver:
     return (
       (False, stream.pose_revision)
       if stream is not None
-      else (True, self._window.generation)
+      else (True, self._pose_revision)
     )
 
   def latest_window(self) -> np.ndarray | None:
@@ -86,13 +112,39 @@ class PicoReceiver:
       message = PicoMessage.unpack(packet)
     except (zmq.Again, ValueError):
       message = None
+    trigger_sample: TriggerSample | None = None
+    if self._trigger_socket is not None:
+      try:
+        trigger_packet = self._trigger_socket.recv(flags=zmq.NOBLOCK)
+      except zmq.Again:
+        trigger_packet = None
+      if trigger_packet is not None:
+        trigger_sample = decode_trigger_message(trigger_packet)
     return self._update(
-      message, time.monotonic(), allow_buffered_pose=allow_buffered_pose
+      message,
+      time.monotonic(),
+      allow_buffered_pose=allow_buffered_pose,
+      trigger_sample=trigger_sample,
     )
 
   def _update(
-    self, message: PicoMessage | None, now: float, *, allow_buffered_pose: bool = False
+    self,
+    message: PicoMessage | None,
+    now: float,
+    *,
+    allow_buffered_pose: bool = False,
+    trigger_sample: TriggerSample | None = None,
   ) -> PicoControl:
+    del allow_buffered_pose
+    if trigger_sample is not None:
+      self._last_triggers = (trigger_sample.left, trigger_sample.right)
+      self._last_trigger_time = now
+    trigger_age_ms = (
+      None
+      if self._last_trigger_time is None
+      else max(0.0, (now - self._last_trigger_time) * 1000.0)
+    )
+
     previous = self._message
     if (
       message is not None
@@ -104,14 +156,8 @@ class PicoReceiver:
       ):
         message = None
 
-    # Viser can spend longer than the heartbeat interval compiling a GPU step.
-    # A new packet waiting in its socket can reinitialize the pose window.
-    if now - self._last_seen > PICO_TIMEOUT and (
-      not allow_buffered_pose or message is None
-    ):
-      self._observed_off = False
-      self._clear_pose()
-
+    # SONIC-aligned timeout handling: once active in PLANNER or POSE, never
+    # auto-drop to OFF (damping) on transient network/tracking jitter.
     pose = None
     if message is not None:
       if previous is None or message.session != previous.session:
@@ -120,7 +166,6 @@ class PicoReceiver:
       elif message.transition != previous.transition:
         self._clear_pose()
       self._message = message
-      self._last_seen = now
 
       if message.mode == PicoMode.OFF:
         self._observed_off = True
@@ -140,6 +185,8 @@ class PicoReceiver:
           if frame > self._last_pose_index:
             self._last_pose_index = frame
             self._hands = decoded.hands
+            self._last_pose_time = now
+            self._last_pose_frame = frame
             pose = decoded
 
     if (
@@ -154,22 +201,63 @@ class PicoReceiver:
         and message.session == previous.session
         and message.transition > previous.transition
       )
-      return PicoControl(PicoMode.OFF, stop_requested=stop_requested)
+      return PicoControl(
+        PicoMode.OFF,
+        stop_requested=stop_requested,
+        triggers=self._last_triggers,
+        trigger_age_ms=trigger_age_ms,
+      )
 
     if self._message.mode == PicoMode.POSE:
       window = self._window.update(pose, now)
+      pose_age_ms = (
+        None
+        if self._last_pose_time is None
+        else max(0.0, (now - self._last_pose_time) * 1000.0)
+      )
       if window is not None:
         self._pose_started = True
-        return PicoControl(PicoMode.POSE, window, self._hands, self._window.generation)
-      if self._pose_started:
-        self._observed_off = False
-        self._clear_pose()
-        return PicoControl(PicoMode.OFF)
-    return PicoControl(PicoMode.PLANNER)
+        self._pose_revision = self._window.generation
+        self._last_pose_window = window.copy()
+        return PicoControl(
+          PicoMode.POSE,
+          window,
+          self._hands,
+          self._pose_revision,
+          pose_frame=self._last_pose_frame,
+          pose_held=False,
+          pose_age_ms=pose_age_ms,
+          triggers=self._last_triggers,
+          trigger_age_ms=trigger_age_ms,
+        )
+      if self._pose_started and self._last_pose_window is not None:
+        # Match SONIC STREAMED_MOTION: hold the last pose frame while waiting
+        # for following motion instead of dropping into OFF damping.
+        held = np.repeat(self._last_pose_window[-1:], NUM_GOAL_FRAMES, axis=0)
+        return PicoControl(
+          PicoMode.POSE,
+          held,
+          self._hands,
+          self._pose_revision,
+          pose_frame=self._last_pose_frame,
+          pose_held=True,
+          pose_age_ms=pose_age_ms,
+          triggers=self._last_triggers,
+          trigger_age_ms=trigger_age_ms,
+        )
+    return PicoControl(
+      PicoMode.PLANNER,
+      triggers=self._last_triggers,
+      trigger_age_ms=trigger_age_ms,
+    )
 
   def _clear_pose(self) -> None:
     self._window.clear()
     self._pose_packet = b""
     self._last_pose_index = -1
+    self._last_pose_frame: int | None = None
+    self._last_pose_time: float | None = None
     self._hands = None
     self._pose_started = False
+    self._pose_revision = self._window.generation
+    self._last_pose_window: np.ndarray | None = None

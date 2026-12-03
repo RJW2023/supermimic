@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
+import shutil
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 from collections.abc import Sequence
@@ -41,12 +44,32 @@ from supermimic.utils.g1_dds_bridge import (
 from supermimic.utils.g1_teleop_policy import G1State, G1Targets, G1TeleopPolicy
 from supermimic.utils.pico_input import PicoControl, PicoReceiver
 from supermimic.utils.pico_protocol import PicoMode
-from supermimic.utils.real_deploy_logger import RealDeployLogger, default_real_log_dir
+from supermimic.utils.real_deploy_logger import (
+  RealDeployLogger,
+  Revo2TriggerDiagnostics,
+  SmplInputDiagnostics,
+  default_real_log_dir,
+)
+from supermimic.utils.revo2_trigger_bridge import (
+  parse_device_id as _parse_revo2_device_id,
+)
+from supermimic.utils.revo2_trigger_bridge import (
+  trigger_requests_close as _revo2_trigger_requests_close,
+)
+from supermimic.utils.revo2_trigger_bridge import (
+  validate_revo2_ports as _validate_revo2_ports,
+)
 from supermimic.utils.smpl_replay import MotionReplayClip, SmplReplayClip
 from supermimic.utils.sonic_idle_policy import (
   SONIC_DEFAULT_Q as _SONIC_INIT_Q,
+)
+from supermimic.utils.sonic_idle_policy import (
   SONIC_INIT_DURATION as _SONIC_INIT_DURATION,
+)
+from supermimic.utils.sonic_idle_policy import (
   SONIC_KD as _SONIC_INIT_KD,
+)
+from supermimic.utils.sonic_idle_policy import (
   SONIC_KP as _SONIC_INIT_KP,
 )
 from supermimic.utils.sonic_pose_sim import (
@@ -198,6 +221,102 @@ class _G1Connection:
     finally:
       self._channel.close()
       _stop_process(self._worker)
+
+
+class _Revo2BridgeConnection:
+  """Supervise the BrainCo Revo2 trigger bridge alongside real G1 control."""
+
+  def __init__(
+    self,
+    *,
+    python_exe: Path,
+    zmq_endpoint: str,
+    left_port: str,
+    right_port: str,
+    left_id: str,
+    right_id: str,
+    baudrate: int,
+    speed: int,
+    close_position: int,
+    close_threshold: float,
+    open_threshold: float,
+    timeout: float,
+    startup_timeout: float = 10.0,
+  ) -> None:
+    _validate_revo2_ports(left_port, right_port)
+    self._runtime_dir = Path(tempfile.mkdtemp(prefix="supermimic-revo2-"))
+    self._ready_file = self._runtime_dir / "ready"
+    args = [
+      str(python_exe),
+      "-u",
+      "-m",
+      "supermimic.utils.revo2_trigger_bridge",
+      "--zmq-endpoint",
+      zmq_endpoint,
+      "--left-port",
+      left_port,
+      "--right-port",
+      right_port,
+      "--left-id",
+      left_id,
+      "--right-id",
+      right_id,
+      "--baudrate",
+      str(baudrate),
+      "--speed",
+      str(speed),
+      "--close-position",
+      str(close_position),
+      "--close-threshold",
+      str(close_threshold),
+      "--open-threshold",
+      str(open_threshold),
+      "--timeout",
+      str(timeout),
+      "--ready-file",
+      str(self._ready_file),
+    ]
+    self._worker: subprocess.Popen | None = None
+    try:
+      self._worker = subprocess.Popen(args)
+      deadline = time.monotonic() + startup_timeout
+      while not self._ready_file.exists():
+        code = self._worker.poll()
+        if code is not None:
+          raise RuntimeError(
+            f"Revo2 trigger bridge exited during initialization ({code}); "
+            "robot deployment was not started"
+          )
+        if time.monotonic() >= deadline:
+          raise RuntimeError(
+            "Timed out initializing Revo2 hands; robot deployment was not started"
+          )
+        time.sleep(0.1)
+      print(
+        "[Revo2] Bridge ready; both hands verified and commanded open.", flush=True
+      )
+    except BaseException:
+      self.close()
+      raise
+
+  def poll(self) -> bool:
+    return self._worker is not None and self._worker.poll() is None
+
+  def exit_code(self) -> int | None:
+    return None if self._worker is None else self._worker.poll()
+
+  def close(self) -> None:
+    try:
+      if self._worker is not None and self._worker.poll() is None:
+        self._worker.send_signal(signal.SIGTERM)
+        try:
+          self._worker.wait(timeout=3.0)
+        except subprocess.TimeoutExpired:
+          self._worker.kill()
+          self._worker.wait()
+    finally:
+      self._ready_file.unlink(missing_ok=True)
+      shutil.rmtree(self._runtime_dir, ignore_errors=True)
 
 
 class _SonicSimConnection:
@@ -397,6 +516,54 @@ def _send_target(g1: _G1Connection, target: G1Targets) -> None:
   g1.send(G1_TARGET.pack(*target.q, *target.kp, *target.kd))
 
 
+class _Revo2TriggerTracker:
+  """Mirror revo2_trigger_bridge hysteresis + timeout state for diagnostic logs."""
+
+  def __init__(
+    self,
+    *,
+    close_threshold: float = 0.55,
+    open_threshold: float = 0.45,
+    timeout: float = 0.25,
+  ) -> None:
+    self._close_threshold = close_threshold
+    self._open_threshold = open_threshold
+    self._timeout_ms = timeout * 1000.0
+    self.left_closed = False
+    self.right_closed = False
+
+  def update(self, control: PicoControl) -> Revo2TriggerDiagnostics:
+    triggers = control.triggers
+    age_ms = control.trigger_age_ms
+    if triggers is None or age_ms is None or age_ms > self._timeout_ms:
+      self.left_closed = False
+      self.right_closed = False
+      left, right = (0.0, 0.0) if triggers is None else triggers
+      return Revo2TriggerDiagnostics(
+        left_trigger=left,
+        right_trigger=right,
+        left_closed=False,
+        right_closed=False,
+        trigger_age_ms=age_ms,
+        valid=False,
+      )
+    left, right = triggers
+    self.left_closed = _revo2_trigger_requests_close(
+      left, self.left_closed, self._close_threshold, self._open_threshold
+    )
+    self.right_closed = _revo2_trigger_requests_close(
+      right, self.right_closed, self._close_threshold, self._open_threshold
+    )
+    return Revo2TriggerDiagnostics(
+      left_trigger=left,
+      right_trigger=right,
+      left_closed=self.left_closed,
+      right_closed=self.right_closed,
+      trigger_age_ms=age_ms,
+      valid=True,
+    )
+
+
 def _record_init_packet(
   diag_logger: RealDeployLogger | None,
   tick: float,
@@ -404,6 +571,7 @@ def _record_init_packet(
   packet: bytes,
   *,
   ready: bool,
+  revo2_trigger: Revo2TriggerDiagnostics | None = None,
 ) -> None:
   if diag_logger is None or state is None or len(packet) != G1_TARGET.size:
     return
@@ -417,6 +585,7 @@ def _record_init_packet(
     cmd_q=unpacked[:n],
     cmd_kp=unpacked[n : 2 * n],
     cmd_kd=unpacked[2 * n :],
+    revo2_trigger=revo2_trigger,
   )
 
 
@@ -578,6 +747,18 @@ def _run_real_replay(
       step_ms = (time.perf_counter() - t0) * 1000.0
       _send_target(g1, target)
       if diag_logger is not None:
+        smpl_diag = (
+          SmplInputDiagnostics(
+            window=control.window,
+            reference=getattr(policy, "smpl_reference", None),
+            pose_frame=frame,
+            pose_revision=0,
+            pose_held=False,
+            pose_age_ms=0.0,
+          )
+          if encoder == "smpl" and control.window is not None
+          else None
+        )
         diag_logger.record(
           tick=tick,
           state=state,
@@ -588,6 +769,7 @@ def _run_real_replay(
           cmd_kd=target.kd,
           step_ms=step_ms,
           info=getattr(policy, "last_step_info", None),
+          smpl_input=smpl_diag,
         )
       time.sleep(max(0.0, tick + CONTROL_DT - time.monotonic()))
     elapsed = time.monotonic() - started
@@ -631,6 +813,8 @@ def _run_loop(
   recorder: PicoTrajectoryRecorder | None = None,
   feedback: zmq.Socket | None = None,
   diag_logger: RealDeployLogger | None = None,
+  revo2: _Revo2BridgeConnection | None = None,
+  revo2_trigger_cfg: tuple[float, float, float] = (0.55, 0.45, 0.25),
 ) -> None:
   if feedback is not None:
     from supermimic.utils.g1_feedback import send_feedback
@@ -646,6 +830,11 @@ def _run_loop(
   waiting_for_ground = False
   record_revision = None
   last_sample_time = None
+  trigger_tracker = _Revo2TriggerTracker(
+    close_threshold=revo2_trigger_cfg[0],
+    open_threshold=revo2_trigger_cfg[1],
+    timeout=revo2_trigger_cfg[2],
+  )
   if sim is None:
     print("[G1] Waiting for LowState from G1.", flush=True)
   else:
@@ -657,7 +846,12 @@ def _run_loop(
       if sim is not None and not sim.poll():
         print("[G1] SONIC MuJoCo closed. Exiting control.", flush=True)
         return
+      if revo2 is not None and not revo2.poll():
+        raise RuntimeError(
+          f"Revo2 trigger bridge exited ({revo2.exit_code()}); stopping robot controller"
+        )
       control = receiver.poll(allow_buffered_pose=sim is not None)
+      trigger_diag = trigger_tracker.update(control) if diag_logger is not None else None
       if real_init_confirmed and control.stop_requested:
         if sim is not None and mode == PicoMode.POSE:
           sim.set_pose(False)
@@ -734,7 +928,14 @@ def _run_loop(
           if packet:
             g1.send(packet)
             if sim is None:
-              _record_init_packet(diag_logger, tick, state, packet, ready=was_ready)
+              _record_init_packet(
+                diag_logger,
+                tick,
+                state,
+                packet,
+                ready=was_ready,
+                revo2_trigger=trigger_diag,
+              )
           if startup.ready and not was_ready:
             if sim is None:
               if diag_logger is not None:
@@ -808,6 +1009,18 @@ def _run_loop(
           packet += G1_HANDS.pack(*control.hands[0], *control.hands[1])
         g1.send(packet)
         if diag_logger is not None:
+          smpl_diag = (
+            SmplInputDiagnostics(
+              window=control.window,
+              reference=getattr(policy, "smpl_reference", None),
+              pose_frame=control.pose_frame,
+              pose_revision=control.pose_revision,
+              pose_held=control.pose_held,
+              pose_age_ms=control.pose_age_ms,
+            )
+            if mode == PicoMode.POSE and control.window is not None
+            else None
+          )
           diag_logger.record(
             tick=tick,
             state=state,
@@ -818,6 +1031,8 @@ def _run_loop(
             cmd_kd=target.kd,
             step_ms=step_ms,
             info=getattr(policy, "last_step_info", None),
+            smpl_input=smpl_diag,
+            revo2_trigger=trigger_diag,
           )
       if recorder is not None and sim is not None:
         sample = sim.motion_sample
@@ -851,7 +1066,7 @@ def _run_loop(
       diag_logger.close(exit_reason=exit_reason)
 
 
-def main() -> None:
+def _build_parser() -> argparse.ArgumentParser:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--sonic-root", type=Path)
   parser.add_argument(
@@ -917,13 +1132,129 @@ def main() -> None:
   )
   parser.add_argument("--dex3", action=argparse.BooleanOptionalAction, default=None)
   parser.add_argument(
+    "--hand-type",
+    choices=("none", "dex3", "revo2"),
+    default=None,
+    help="Real-robot hand backend ('none', 'dex3', or 'revo2'; revo2 disables Unitree Dex3 DDS)",
+  )
+  parser.add_argument(
+    "--revo2-left-port",
+    default=os.environ.get("REVO2_LEFT_PORT", "/dev/ttyUSB0"),
+    help="BrainCo Revo2 left hand Modbus serial device (default: $REVO2_LEFT_PORT or /dev/ttyUSB0)",
+  )
+  parser.add_argument(
+    "--revo2-right-port",
+    default=os.environ.get("REVO2_RIGHT_PORT", "/dev/ttyUSB1"),
+    help="BrainCo Revo2 right hand Modbus serial device (default: $REVO2_RIGHT_PORT or /dev/ttyUSB1)",
+  )
+  parser.add_argument(
+    "--revo2-left-id",
+    default="auto",
+    help="BrainCo Revo2 left Modbus device ID or 'auto' (default: auto)",
+  )
+  parser.add_argument(
+    "--revo2-right-id",
+    default="auto",
+    help="BrainCo Revo2 right Modbus device ID or 'auto' (default: auto)",
+  )
+  parser.add_argument(
+    "--revo2-baudrate",
+    type=int,
+    default=460800,
+    help="BrainCo Revo2 Modbus baud rate when ID is explicit (default: 460800)",
+  )
+  parser.add_argument(
+    "--revo2-speed",
+    type=int,
+    default=1000,
+    help="BrainCo Revo2 normalized motor speed 0-1000 (default: 1000)",
+  )
+  parser.add_argument(
+    "--revo2-close-position",
+    type=int,
+    default=1000,
+    help="BrainCo Revo2 normalized closed target 0-1000 (default: 1000)",
+  )
+  parser.add_argument(
+    "--revo2-close-threshold",
+    type=float,
+    default=0.55,
+    help="Analog trigger threshold to close a Revo2 hand (default: 0.55)",
+  )
+  parser.add_argument(
+    "--revo2-open-threshold",
+    type=float,
+    default=0.45,
+    help="Analog trigger threshold to open a closed Revo2 hand (default: 0.45)",
+  )
+  parser.add_argument(
+    "--revo2-timeout",
+    type=float,
+    default=0.25,
+    help="Open both Revo2 hands if trigger data is absent for this many seconds (default: 0.25)",
+  )
+  parser.add_argument(
+    "--revo2-python",
+    type=Path,
+    help="Python interpreter with bc-stark-sdk and pyzmq for the Revo2 bridge (default: current Python)",
+  )
+  parser.add_argument(
     "--diag-log-dir",
     type=Path,
     help="Directory for real-robot state/action diagnostic trajectory logs (defaults to logs/real_deploy/<timestamp> on --target real)",
   )
+  return parser
+
+
+def _resolve_hand_config(
+  parser: argparse.ArgumentParser, cfg: argparse.Namespace
+) -> tuple[str, bool | None]:
+  """Validate hand backend flags and return ``(hand_type, dex3_flag)``."""
+  real = cfg.target == "real"
+  hand_type = cfg.hand_type
+  dex3_flag = cfg.dex3
+  if hand_type == "dex3":
+    if dex3_flag is False:
+      parser.error("--hand-type dex3 conflicts with --no-dex3")
+    dex3_flag = True
+  elif hand_type == "none":
+    if dex3_flag is True:
+      parser.error("--hand-type none conflicts with --dex3")
+    dex3_flag = False
+  elif hand_type == "revo2":
+    if dex3_flag is True:
+      parser.error("--hand-type revo2 cannot be combined with --dex3")
+    if not real:
+      parser.error("--hand-type revo2 is restricted to real-robot deployment (--target real)")
+    if cfg.motion_file is not None:
+      parser.error("--hand-type revo2 requires live PICO teleoperation (cannot be used with --motion-file)")
+    if not 0.0 <= cfg.revo2_open_threshold < cfg.revo2_close_threshold <= 1.0:
+      parser.error("Revo2 thresholds must satisfy 0 <= open < close <= 1")
+    if not isfinite(cfg.revo2_timeout) or cfg.revo2_timeout <= 0.0:
+      parser.error("--revo2-timeout must be positive")
+    for name in ("revo2_speed", "revo2_close_position"):
+      value = getattr(cfg, name)
+      if not 0 <= value <= 1000:
+        parser.error(f"--{name.replace('_', '-')} must be in [0, 1000]")
+    for flag, raw in (("--revo2-left-id", cfg.revo2_left_id), ("--revo2-right-id", cfg.revo2_right_id)):
+      try:
+        _parse_revo2_device_id(raw)
+      except argparse.ArgumentTypeError as exc:
+        parser.error(f"{flag}: {exc}")
+    if cfg.revo2_left_port == cfg.revo2_right_port:
+      parser.error("--revo2-left-port and --revo2-right-port must be different")
+    dex3_flag = False
+  else:
+    hand_type = "dex3" if dex3_flag else "none"
+  return hand_type, dex3_flag
+
+
+def main() -> None:
+  parser = _build_parser()
   cfg = parser.parse_args()
 
   real = cfg.target == "real"
+  hand_type, dex3_flag = _resolve_hand_config(parser, cfg)
   if (cfg.motion_file is None) != (cfg.clip is None):
     parser.error("--motion-file and --clip must be used together")
   if cfg.encoder == "g1" and cfg.motion_file is None:
@@ -950,6 +1281,18 @@ def main() -> None:
   )
   if not sdk_python.is_file():
     parser.error(f"Unitree SDK interpreter is missing: {sdk_python}")
+  revo2_python = (
+    cfg.revo2_python.expanduser().absolute()
+    if cfg.revo2_python is not None
+    else Path(sys.executable).absolute()
+  )
+  if hand_type == "revo2":
+    if not revo2_python.is_file():
+      parser.error(f"Revo2 Python interpreter is missing: {revo2_python}")
+    try:
+      _validate_revo2_ports(cfg.revo2_left_port, cfg.revo2_right_port)
+    except RuntimeError as exc:
+      parser.error(str(exc))
   replay: SmplReplayClip | MotionReplayClip | None = None
   if cfg.motion_file is not None:
     try:
@@ -998,25 +1341,36 @@ def main() -> None:
       print(
         f"[G1] Idle policy: {policy.standing_policy_name}; "
         f"pose encoder: {cfg.encoder} ({cfg.smpl_checkpoint.expanduser()}); "
-        f"backend: {policy.inference_backend}",
+        f"backend: {policy.inference_backend}; hand: {hand_type}",
         flush=True,
       )
       log_dir = cfg.diag_log_dir or default_real_log_dir()
-      diag_logger = RealDeployLogger(
-        log_dir,
-        metadata={
-          "target": cfg.target,
-          "interface": cfg.interface,
-          "idle_policy": policy.standing_policy_name,
-          "encoder": cfg.encoder,
-          "inference_backend": policy.inference_backend,
-          "clip": replay.name if replay is not None else None,
-          "sonic_root": str(sonic),
-          "checkpoint": str(cfg.smpl_checkpoint.expanduser()),
-          "smpl_checkpoint": str(cfg.smpl_checkpoint.expanduser()),
-          "torch_threads": torch.get_num_threads(),
-        },
-      )
+      metadata = {
+        "target": cfg.target,
+        "interface": cfg.interface,
+        "hand_type": hand_type,
+        "idle_policy": policy.standing_policy_name,
+        "encoder": cfg.encoder,
+        "inference_backend": policy.inference_backend,
+        "clip": replay.name if replay is not None else None,
+        "sonic_root": str(sonic),
+        "checkpoint": str(cfg.smpl_checkpoint.expanduser()),
+        "smpl_checkpoint": str(cfg.smpl_checkpoint.expanduser()),
+        "torch_threads": torch.get_num_threads(),
+      }
+      if hand_type == "revo2":
+        metadata.update(
+          {
+            "revo2_left_port": cfg.revo2_left_port,
+            "revo2_right_port": cfg.revo2_right_port,
+            "revo2_left_id": cfg.revo2_left_id,
+            "revo2_right_id": cfg.revo2_right_id,
+            "revo2_timeout": cfg.revo2_timeout,
+            "revo2_close_threshold": cfg.revo2_close_threshold,
+            "revo2_open_threshold": cfg.revo2_open_threshold,
+          }
+        )
+      diag_logger = RealDeployLogger(log_dir, metadata=metadata)
       print(f"[Real Log] Will save deployment trajectory to {log_dir}", flush=True)
     with ExitStack() as stack:
       stack.enter_context(closing(policy))
@@ -1027,7 +1381,9 @@ def main() -> None:
           closing(PicoTrajectoryRecorder(cfg.record_dir, joints))
         )
       receiver = (
-        stack.enter_context(closing(PicoReceiver(cfg.pico_endpoint)))
+        stack.enter_context(
+          closing(PicoReceiver(cfg.pico_endpoint, subscribe_triggers=real))
+        )
         if replay is None
         else None
       )
@@ -1036,9 +1392,18 @@ def main() -> None:
         feedback = stack.enter_context(zmq.Context.instance().socket(zmq.PUB))
         feedback.setsockopt(zmq.LINGER, 0)
         feedback.setsockopt(zmq.SNDHWM, 1)
-        feedback.bind(cfg.feedback_bind)
+        try:
+          feedback.bind(cfg.feedback_bind)
+        except zmq.ZMQError as exc:
+          if exc.errno == errno.EADDRINUSE:
+            raise RuntimeError(
+              f"Feedback port {cfg.feedback_bind} is already in use; "
+              "another deploy_pico process may already be running. "
+              "Stop the existing controller safely before starting a new one."
+            ) from exc
+          raise
       sim = None
-      dex3 = bool(cfg.dex3)
+      dex3 = bool(dex3_flag)
       if not real:
         sim = stack.enter_context(
           closing(
@@ -1053,7 +1418,7 @@ def main() -> None:
             )
           )
         )
-        if cfg.dex3 is not None and cfg.dex3 != sim.dex3:
+        if dex3_flag is not None and dex3_flag != sim.dex3:
           parser.error(
             "Match the simulator's hand setting (--with-hands or --no-with-hands)"
           )
@@ -1062,6 +1427,28 @@ def main() -> None:
         assert sim is not None
         _run_replay(sim, policy, replay, recorder, encoder=cfg.encoder)
         return
+      revo2 = None
+      if hand_type == "revo2":
+        # Start and verify BrainCo Revo2 hands (commanding both open) before
+        # starting the body controller, matching SONIC deploy.sh.
+        revo2 = stack.enter_context(
+          closing(
+            _Revo2BridgeConnection(
+              python_exe=revo2_python,
+              zmq_endpoint=cfg.pico_endpoint,
+              left_port=cfg.revo2_left_port,
+              right_port=cfg.revo2_right_port,
+              left_id=cfg.revo2_left_id,
+              right_id=cfg.revo2_right_id,
+              baudrate=cfg.revo2_baudrate,
+              speed=cfg.revo2_speed,
+              close_position=cfg.revo2_close_position,
+              close_threshold=cfg.revo2_close_threshold,
+              open_threshold=cfg.revo2_open_threshold,
+              timeout=cfg.revo2_timeout,
+            )
+          )
+        )
       g1 = stack.enter_context(
         closing(_G1Connection(sonic, cfg.interface or "lo", real, dex3, sdk_python))
       )
@@ -1071,7 +1458,21 @@ def main() -> None:
         )
         return
       assert receiver is not None
-      _run_loop(receiver, g1, policy, sim, recorder, feedback, diag_logger=diag_logger)
+      _run_loop(
+        receiver,
+        g1,
+        policy,
+        sim,
+        recorder,
+        feedback,
+        diag_logger=diag_logger,
+        revo2=revo2,
+        revo2_trigger_cfg=(
+          cfg.revo2_close_threshold,
+          cfg.revo2_open_threshold,
+          cfg.revo2_timeout,
+        ),
+      )
   except KeyboardInterrupt:
     pass
   except EOFError:
