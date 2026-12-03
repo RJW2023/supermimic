@@ -38,7 +38,6 @@ from supermimic.utils.g1_dex3 import (
 )
 from supermimic.utils.real_deploy_logger import RealDeployLogger, SmplInputDiagnostics
 from supermimic.utils.smpl_replay import SmplReplayClip
-from supermimic.utils.sonic_pose import SonicPoseWindow, decode_sonic_pose
 
 
 def _pack_sonic_v3_pose(
@@ -202,6 +201,9 @@ def test_run_config_auto_detects_legacy_780_and_new_840_smpl_checkpoints(tmp_pat
 
 
 def test_decode_sonic_pose_extracts_isaaclab_wrist_angles_in_canonical_order():
+  pytest.importorskip("zmq")
+  from supermimic.utils.sonic_pose import SonicPoseWindow, decode_sonic_pose
+
   n = NUM_GOAL_FRAMES
   indices = np.arange(n, dtype=np.int64)
   joints = np.zeros((n, 24, 3), dtype=np.float32)
