@@ -159,11 +159,16 @@ def evaluate(args) -> None:
     "training_hardware": training["full"]["hardware"],
     "training_iterations": training["full"]["iterations"],
     "training_njmax": training["full"].get("njmax"),
+    "training_controls": {
+      name: training["full"][name]
+      for name in ("seed", "num_envs", "wm_batch_size", "policy_batch_size")
+    },
     "training_checkpoint_sha256": {
       arm: proof["files_sha256"] for arm, proof in training.items()
     },
     "evaluation_nconmax": args.nconmax,
     "evaluation_njmax": args.njmax,
+    "evaluation_num_envs": args.num_envs,
     "dataset_indices_sha256": dataset_indices,
     "rollout_sha256": rollout_hashes,
   }
