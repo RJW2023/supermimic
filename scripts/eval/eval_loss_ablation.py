@@ -14,6 +14,7 @@ from fig3a.summarize import summarize
 from run_exp3_loss_ablation import ARMS, sha256, write_csv
 
 POLICIES = ("imitate-sonic-g1", "imitate-sonic-smpl")
+OVERFLOW_DIAGNOSTICS = ("broadphase overflow", "narrowphase overflow")
 
 
 def load_training(root: Path) -> tuple[dict, dict]:
@@ -56,33 +57,42 @@ def load_training(root: Path) -> tuple[dict, dict]:
 
 def evaluate(args) -> None:
   training, speeds = load_training(args.training)
-  datasets = {"bones_seed_id": (args.bones, 129484), "lafan1_ood": (args.lafan, 38)}
+  datasets = {
+    "bones_seed_id": (args.bones, 129484, 47236406),
+    "lafan1_ood": (args.lafan, 38, 420398),
+  }
   runner = Path(__file__).with_name("fig3a") / "evaluate.py"
   rows = []
-  for domain, (dataset, count) in datasets.items():
+  dataset_indices = {}
+  rollout_hashes = {}
+  for domain, (dataset, count, frames) in datasets.items():
     ends = np.load(dataset / "motion_ends.npy", allow_pickle=False)
     packed_names = json.loads((dataset / "motion_names.json").read_bytes())
     if (
       len(ends) != count
       or len(set(packed_names)) != count
+      or int(ends[-1]) != frames
       or np.any(np.diff(ends, prepend=0) <= 0)
     ):
       raise ValueError(
         f"The formal {domain} dataset does not have the expected clip index"
       )
+    dataset_indices[domain] = {
+      name: sha256(dataset / name) for name in ("motion_ends.npy", "motion_names.json")
+    }
     for arm, receipt in training.items():
       directory = args.output / domain / arm
       directory.mkdir(parents=True, exist_ok=True)
       for policy in POLICIES:
         result = directory / f"{policy}.npz"
-        if result.is_file():
-          with np.load(result, allow_pickle=False) as existing:
-            saved = json.loads(existing["metadata"].item())
-          if (saved["checkpoint"], saved["dataset"]) != (
-            receipt["checkpoint"],
-            str(dataset),
-          ):
-            raise ValueError(f"Existing evaluation uses different inputs: {result}")
+        native_log = result.with_suffix(".log")
+        if native_log.exists() and any(
+          token in native_log.read_text(errors="replace").lower()
+          for token in OVERFLOW_DIAGNOSTICS
+        ):
+          raise ValueError(
+            f"Contact allocation overflow in a previous run: {native_log}"
+          )
         command = [
           sys.executable,
           "-B",
@@ -97,10 +107,31 @@ def evaluate(args) -> None:
           str(directory),
           "--num-envs",
           str(args.num_envs),
+          "--nconmax",
+          str(args.nconmax),
           "--device",
           args.device,
         ]
-        subprocess.run(command, check=True)
+        with native_log.open("a", encoding="utf-8", buffering=1) as log:
+          with subprocess.Popen(
+            command,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+          ) as process:
+            for line in process.stdout:
+              log.write(line)
+              print(line, end="", flush=True)
+              if any(token in line.lower() for token in OVERFLOW_DIAGNOSTICS):
+                process.terminate()
+                raise RuntimeError(
+                  f"Contact allocation overflow in {domain}/{arm}/{policy}"
+                )
+            if process.wait() != 0:
+              raise subprocess.CalledProcessError(process.returncode, command)
+        rollout_hashes[f"{domain}/{arm}/{policy}"] = sha256(result)
       summarize(directory)
       result = json.loads((directory / "summary.json").read_bytes())
       if result["evaluated_clips"] != count or [
@@ -125,6 +156,12 @@ def evaluate(args) -> None:
     "training_arm_weights": {arm: proof["weights"] for arm, proof in training.items()},
     "training_hardware": training["full"]["hardware"],
     "training_iterations": training["full"]["iterations"],
+    "training_checkpoint_sha256": {
+      arm: proof["files_sha256"] for arm, proof in training.items()
+    },
+    "evaluation_nconmax": args.nconmax,
+    "dataset_indices_sha256": dataset_indices,
+    "rollout_sha256": rollout_hashes,
   }
   (args.output / "exp3_loss_ablation.json").write_text(
     json.dumps(meta, indent=2, allow_nan=False) + "\n", encoding="utf-8"
@@ -137,8 +174,12 @@ def main() -> None:
   for name in ("training", "bones", "lafan", "output"):
     p.add_argument(f"--{name}", type=lambda value: Path(value).resolve(), required=True)
   p.add_argument("--num-envs", type=int, default=2048)
+  p.add_argument("--nconmax", type=int, default=128)
   p.add_argument("--device", default="cuda:0")
-  evaluate(p.parse_args())
+  args = p.parse_args()
+  if min(args.num_envs, args.nconmax) < 1:
+    p.error("The environment count and contact allocation must be positive")
+  evaluate(args)
 
 
 if __name__ == "__main__":
