@@ -67,21 +67,42 @@ class BpttPolicyLearner:
     wm_env: WorldModelEnv,
     cfg: BpttPolicyLearnerCfg,
     device: str = "cpu",
+    sonic_aux: nn.Module | None = None,
   ):
     self.actor = policy
+    self.sonic_aux = sonic_aux
     self.wm_env = wm_env
     self.cfg = cfg
-    self.actor_params = list(self.actor.parameters())
+    actor_modules: list[nn.Module] = [self.actor]
+    if self.sonic_aux is not None:
+      actor_modules.append(self.sonic_aux)
+    self.actor_params = [p for m in actor_modules for p in m.parameters()]
     self.actor_optimizers = build_optimizers(
-      [self.actor], self.cfg.lr, betas=(0.9, self.cfg.beta2), device=device
+      actor_modules, self.cfg.lr, betas=(0.9, self.cfg.beta2), device=device
     )
     self._rollout_actor = (
       torch.compile(self.actor) if torch.device(device).type == "cuda" else self.actor
     )
+    if sonic_aux is not None:
+
+      def _sonic_aux_step(
+        obs_td: TensorDict,
+      ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        return sonic_aux(self.actor, obs_td)
+
+      self._sonic_aux_step = (
+        torch.compile(_sonic_aux_step)
+        if torch.device(device).type == "cuda"
+        else _sonic_aux_step
+      )
+    else:
+      self._sonic_aux_step = None
     self._captured_update = CapturedUpdate(self._update_from, self._graph_state)
 
   def update(self) -> dict[str, torch.Tensor]:
     self.actor.train()
+    if self.sonic_aux is not None:
+      self.sonic_aux.train()
     for module in (self.wm_env.dynamics, self.wm_env.representation):
       module.eval()
       module.requires_grad_(False)
@@ -102,9 +123,16 @@ class BpttPolicyLearner:
     cfg = self.cfg
     obs = self.wm_env.reset(start)
     ret, aux_loss, survival = 0.0, 0.0, 1.0
+    sonic_aux_loss: torch.Tensor | float = 0.0
+    sonic_aux_stats: dict[str, torch.Tensor] = {}
     rollout: list[TensorDict] = []
     for t in range(cfg.horizon):
       actions = self._rollout_actor(obs)
+      if self._sonic_aux_step is not None:
+        step_sonic_loss, step_sonic_stats = self._sonic_aux_step(obs)
+        sonic_aux_loss = sonic_aux_loss + step_sonic_loss
+        for k, v in step_sonic_stats.items():
+          sonic_aux_stats[k] = sonic_aux_stats[k] + v if k in sonic_aux_stats else v
       next_obs, reward, term_prob, _ = self.wm_env.step(actions)
       step = {"critic": obs["critic"], "reward": reward, "done": term_prob}
       rollout.append(TensorDict(step, batch_size=reward.shape).detach())
@@ -115,6 +143,9 @@ class BpttPolicyLearner:
       obs = next_obs
     ret = ret + self._bootstrap(obs, survival, term_prob)
     loss = (-ret + aux_loss).mean()
+    if self._sonic_aux_step is not None:
+      loss = loss + sonic_aux_loss / cfg.horizon
+      sonic_aux_stats = {k: v / cfg.horizon for k, v in sonic_aux_stats.items()}
     grad_norm = _optimize_step(
       self.actor_optimizers, loss, self.actor_params, 1.0, cfg.grad_clip_value
     )
@@ -123,6 +154,7 @@ class BpttPolicyLearner:
       "grad_norm": grad_norm,
       **self._fit_critic(rollout, obs),
       **getattr(self.actor, "auxiliary_stats", lambda: {})(),
+      **sonic_aux_stats,
     }
 
   def _bootstrap(
@@ -142,7 +174,9 @@ class BpttPolicyLearner:
   def _graph_state(self) -> list[torch.Tensor]:
     """What the captured update reads that Python can rebind."""
     wm = self.wm_env
-    modules = [self.actor, wm.dynamics, wm.representation]
+    modules: list[nn.Module] = [self.actor, wm.dynamics, wm.representation]
+    if self.sonic_aux is not None:
+      modules.append(self.sonic_aux)
     return graph_state(modules, self.actor_optimizers)
 
 
@@ -156,8 +190,9 @@ class ActorCriticPolicyLearner(BpttPolicyLearner):
     wm_env: WorldModelEnv,
     cfg: ActorCriticPolicyLearnerCfg,
     device: str = "cpu",
+    sonic_aux: nn.Module | None = None,
   ):
-    super().__init__(policy, wm_env, cfg, device)
+    super().__init__(policy, wm_env, cfg, device, sonic_aux=sonic_aux)
     self.critic = critic
     compile_critic = torch.device(device).type == "cuda" and world_size() > 1
     # Keep the original module for optimizer and checkpoint state.

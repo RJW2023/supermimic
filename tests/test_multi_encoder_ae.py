@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 import torch
 
-from supermimic.models import MultiEncoderAE
+from supermimic.models import MultiEncoderAE, SonicAuxLoss
 from tests.conftest import (
   ACTION_DIM,
   LATENT_DIM,
@@ -186,3 +186,114 @@ class TestUpdateNormalization:
     vel_norm = actor.goal_normalizers["velocity"]
     assert torch.isfinite(vel_norm._mean).all()
     assert torch.isfinite(vel_norm._std).all()
+
+
+class TestSonicAuxLoss:
+  def _make_dual_actor(self) -> MultiEncoderAE:
+    return MultiEncoderAE(
+      obs_dim=OBS_DIM,
+      action_dim=ACTION_DIM,
+      task_specs=make_actor_specs(),
+      slot_mix={"motion": 0.5, "velocity": 0.5},
+      latent_dim=LATENT_DIM,
+      hidden_dims=(32, 32),
+      latent_bc_weight=0.0,
+      history_length=1,
+    ).train()
+
+  def test_three_losses_weighted_sum_and_clean_actor_state_dict(self):
+    actor = self._make_dual_actor()
+    sonic_aux = SonicAuxLoss(
+      latent_dim=LATENT_DIM,
+      anchor_goal_dim=MOTION_GOAL_DIM,
+      kin_hidden_dims=(32, 32),
+      g1_recon_weight=0.01,
+      g1_smpl_latent_weight=1.0,
+      reencoded_smpl_g1_latent_weight=1.0,
+      detach_anchor=False,
+    )
+    assert not any("kin_decoder" in k for k in actor.state_dict())
+
+    obs = make_actor_obs(BATCH)
+    total, stats = sonic_aux(actor, obs)
+    assert total.ndim == 0 and torch.isfinite(total) and total > 0
+    assert set(stats) == {
+      "g1_recon_loss",
+      "g1_smpl_latent_loss",
+      "reencoded_smpl_g1_latent_loss",
+      "sonic_aux_loss",
+    }
+    expected = (
+      0.01 * stats["g1_recon_loss"]
+      + 1.0 * stats["g1_smpl_latent_loss"]
+      + 1.0 * stats["reencoded_smpl_g1_latent_loss"]
+    )
+    torch.testing.assert_close(total.detach(), expected)
+    torch.testing.assert_close(stats["sonic_aux_loss"], expected)
+
+  def test_bidirectional_vs_detached_anchor_gradients(self):
+    obs = make_actor_obs(BATCH)
+    obs["goal_motion"].requires_grad_(True)
+    obs["goal_velocity"].requires_grad_(True)
+
+    # Default detach_anchor=False: latent alignment updates BOTH encoders,
+    # never leaks gradients into detached goals or action decoder.
+    actor_bi = self._make_dual_actor()
+    aux_bi = SonicAuxLoss(
+      latent_dim=LATENT_DIM,
+      anchor_goal_dim=MOTION_GOAL_DIM,
+      kin_hidden_dims=(32, 32),
+      g1_recon_weight=0.0,
+      g1_smpl_latent_weight=1.0,
+      reencoded_smpl_g1_latent_weight=0.0,
+      detach_anchor=False,
+    )
+    assert aux_bi.kin_decoder is None
+    loss_bi, _ = aux_bi(actor_bi, obs)
+    loss_bi.backward()
+    assert all(p.grad is not None for p in actor_bi.encoders["motion"].parameters())
+    assert all(p.grad is not None for p in actor_bi.encoders["velocity"].parameters())
+    assert all(p.grad is None for p in actor_bi.decoder.parameters())
+    assert obs["goal_motion"].grad is None
+    assert obs["goal_velocity"].grad is None
+
+    # detach_anchor=True: anchor encoder receives NO grad from latent alignment.
+    actor_det = self._make_dual_actor()
+    aux_det = SonicAuxLoss(
+      latent_dim=LATENT_DIM,
+      anchor_goal_dim=MOTION_GOAL_DIM,
+      kin_hidden_dims=(32, 32),
+      g1_recon_weight=0.0,
+      g1_smpl_latent_weight=1.0,
+      reencoded_smpl_g1_latent_weight=0.0,
+      detach_anchor=True,
+    )
+    loss_det, _ = aux_det(actor_det, obs)
+    loss_det.backward()
+    assert all(p.grad is None for p in actor_det.encoders["motion"].parameters())
+    assert all(p.grad is not None for p in actor_det.encoders["velocity"].parameters())
+
+  def test_cycle_and_recon_gradients_reach_kin_decoder_and_both_encoders(self):
+    actor = self._make_dual_actor()
+    sonic_aux = SonicAuxLoss(
+      latent_dim=LATENT_DIM,
+      anchor_goal_dim=MOTION_GOAL_DIM,
+      kin_hidden_dims=(32, 32),
+      g1_recon_weight=0.01,
+      g1_smpl_latent_weight=0.0,
+      reencoded_smpl_g1_latent_weight=1.0,
+      detach_anchor=True,
+    )
+    obs = make_actor_obs(BATCH)
+    obs["goal_motion"].requires_grad_(True)
+    obs["goal_velocity"].requires_grad_(True)
+    loss, _ = sonic_aux(actor, obs)
+    loss.backward()
+
+    assert sonic_aux.kin_decoder is not None
+    assert all(p.grad is not None for p in sonic_aux.kin_decoder.parameters())
+    assert all(p.grad is not None for p in actor.encoders["velocity"].parameters())
+    assert all(p.grad is not None for p in actor.encoders["motion"].parameters())
+    assert all(p.grad is None for p in actor.decoder.parameters())
+    assert obs["goal_motion"].grad is None
+    assert obs["goal_velocity"].grad is None
