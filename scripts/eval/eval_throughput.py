@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 from statistics import median
 
+import mujoco_warp as mjwarp
 import torch
 from eval_wm_horizon import load_local_checkpoint, make_env
 from mjlab.utils.torch import configure_torch_backends
@@ -54,6 +55,8 @@ def benchmark_env_count(args, bundle, runner, context_dim, count: int) -> dict:
     else "CPU",
     sim_ctx_dim=context_dim,
     control_dt_s=0.02,
+    contact_capacity=args.nconmax,
+    solver_iteration_messages=False,
     warmup_steps=args.warmup,
     timed_steps=args.steps,
     repeats=args.repeats,
@@ -70,8 +73,13 @@ def benchmark_env_count(args, bundle, runner, context_dim, count: int) -> dict:
   env = None
   try:
     env = make_env(
-      args.motion_file, args.device, context_dim, args.seed, count, horizon=False
+      args.motion_file, args.device, context_dim, args.seed, count, horizon=False,
+      nconmax=args.nconmax,
     )
+    # Avoid timing kernel-side printing. Keep contact overflow diagnostics enabled.
+    sim = env.unwrapped.sim
+    sim.wp_model.opt.warn_overflow &= ~int(mjwarp.OverflowType.ITERATIONS | mjwarp.OverflowType.LS_ITERATIONS)
+    sim.create_graph()
     obs, _ = env.reset()
     wm = build_world_model(runner, env, args.device)
     wm.load_bundle(bundle)
@@ -96,13 +104,22 @@ def benchmark_env_count(args, bundle, runner, context_dim, count: int) -> dict:
     except Exception as error:
       result.update(native_status="error", native_error=describe_failure(error))
     try:
+      learned_state, learned_aux = state, aux
 
-      def forward():
-        return wm.dynamics(state, action, aux, context)
+      def reset_world_model() -> None:
+        nonlocal learned_state, learned_aux
+        learned_state, learned_aux = state, aux
 
-      if not all(torch.isfinite(part).all().item() for part in forward()):
+      def forward() -> None:
+        nonlocal learned_state, learned_aux
+        learned_aux, learned_state = wm.dynamics(learned_state, action, learned_aux, context)
+
+      forward()
+      if not all(torch.isfinite(part).all().item() for part in (learned_aux, learned_state)):
         raise RuntimeError("World-model probe returned nonfinite state")
-      learned = timings(forward, lambda: None, args)
+      learned = timings(forward, reset_world_model, args)
+      if not all(torch.isfinite(part).all().item() for part in (learned_aux, learned_state)):
+        raise RuntimeError("World-model rollout returned nonfinite state")
       result.update(
         wm_status="ok",
         world_model_seconds=median(learned),
@@ -129,9 +146,10 @@ def main() -> None:
   p = argparse.ArgumentParser(description=__doc__)
   p.add_argument("--checkpoint-dir", type=Path, required=True)
   p.add_argument("--motion-file", type=Path, required=True)
-  p.add_argument("--dataset-tag", choices=("smoke", "lafan"), required=True)
+  p.add_argument("--dataset-tag", choices=("bones_seed_id", "lafan1_ood", "smoke", "lafan"), required=True)
   p.add_argument("--label", required=True)
   p.add_argument("--device", default="cuda:0")
+  p.add_argument("--nconmax", type=int, help="Override the MuJoCo Warp contact allocation")
   p.add_argument("--num-envs", type=int, nargs="+", default=ENV_COUNTS)
   p.add_argument("--warmup", type=int, default=20)
   p.add_argument("--steps", type=int, default=200)
@@ -139,9 +157,9 @@ def main() -> None:
   p.add_argument("--seed", type=int, default=42)
   p.add_argument("--output", type=Path, required=True)
   args = p.parse_args()
-  if min(args.warmup, args.steps, args.repeats, *args.num_envs) < 1 or len(
-    set(args.num_envs)
-  ) != len(args.num_envs):
+  if (min(args.warmup, args.steps, args.repeats, *args.num_envs) < 1
+      or (args.nconmax is not None and args.nconmax < 1)
+      or len(set(args.num_envs)) != len(args.num_envs)):
     p.error(
       "Positive unique environment counts and positive timing settings are required"
     )

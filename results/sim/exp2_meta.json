@@ -1,0 +1,109 @@
+{
+  "checkpoint": "imitate_sonic/step_70000",
+  "checkpoint_files_sha256": {
+    "actor.pt": "3203c172b8a588740cb4dea54677cbb4afecf38a45d6bba4ed0f04b372983520",
+    "world_model.pt": "47b060258b59177130146b9928c4d152226b47d8895aaf20f1afbaeff63bcfb3"
+  },
+  "seed": 0,
+  "control_rate_hz": 50,
+  "sim_ctx_dim": 36,
+  "horizons": [
+    1,
+    32
+  ],
+  "native_actor_input": "motion",
+  "datasets": {
+    "bones_seed_id": {
+      "clips": 192,
+      "frames": 62894,
+      "sampled_starts": 256,
+      "device": "cpu",
+      "motion_index_sha256": "f80e0219a1274320a39b94f3f06293c68442e694e1b79057cfde4352b7383e73",
+      "sample_receipt_sha256": "4a7276e200940cef56d65456ca08f826db1d16ce5e37488a286bb1efc61e65a4",
+      "contact_capacity": {
+        "nconmax": 128,
+        "naconmax": 128
+      },
+      "dataset_manifest_sha256": "59427d9719abe4fd196114b93d88a4377b8e83be35937d54464eb778a9fe3a5b"
+    },
+    "lafan1_ood": {
+      "clips": 38,
+      "frames": 420398,
+      "sampled_starts": 256,
+      "device": "cpu",
+      "motion_index_sha256": "36204cb9b61a59142f630d843fa0dccc7b7bb7ea3642786f987b5fcb505043f7",
+      "sample_receipt_sha256": "3f88482b3dc7f904aedf617fbbabb6461aef61f6d38332223c0dab1612699d34",
+      "contact_capacity": {
+        "nconmax": 128,
+        "naconmax": 128
+      }
+    }
+  },
+  "throughput_hardware_and_settings": {
+    "hardware": "NVIDIA GeForce RTX 5060",
+    "label": "imitate-sonic-70k",
+    "device": "cuda:0",
+    "warmup_steps": "20",
+    "timed_steps": "200",
+    "repeats": "3"
+  },
+  "throughput_scope": "Sequential learned-dynamics rollout versus the native MuJoCo RL environment step",
+  "throughput_status": {
+    "bones_seed_id:64": [
+      "ok",
+      "ok"
+    ],
+    "bones_seed_id:128": [
+      "ok",
+      "ok"
+    ],
+    "bones_seed_id:256": [
+      "ok",
+      "ok"
+    ],
+    "bones_seed_id:512": [
+      "ok",
+      "ok"
+    ],
+    "bones_seed_id:1024": [
+      "ok",
+      "ok"
+    ],
+    "bones_seed_id:2048": [
+      "ok",
+      "ok"
+    ],
+    "bones_seed_id:4096": [
+      "ok",
+      "ok"
+    ],
+    "lafan1_ood:64": [
+      "ok",
+      "ok"
+    ],
+    "lafan1_ood:128": [
+      "ok",
+      "ok"
+    ],
+    "lafan1_ood:256": [
+      "ok",
+      "ok"
+    ],
+    "lafan1_ood:512": [
+      "ok",
+      "ok"
+    ],
+    "lafan1_ood:1024": [
+      "ok",
+      "ok"
+    ],
+    "lafan1_ood:2048": [
+      "ok",
+      "ok"
+    ],
+    "lafan1_ood:4096": [
+      "ok",
+      "ok"
+    ]
+  }
+}

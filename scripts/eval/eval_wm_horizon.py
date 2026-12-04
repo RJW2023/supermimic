@@ -69,12 +69,15 @@ def make_env(
   num_envs: int,
   *,
   horizon: bool,
+  nconmax: int | None = None,
 ):
   cfg = load_env_cfg(TASK_ID, play=True)
   cfg.seed = seed
   cfg.scene.num_envs = num_envs
   cfg.auto_reset = not horizon
   cfg.observations["actor"].enable_corruption = False
+  if nconmax is not None:
+    cfg.sim.nconmax = nconmax
   if context_dim == 33:
     cfg.events.pop("body_mass", None)
   motion_cfg = cfg.commands["motion"]
@@ -235,8 +238,11 @@ def evaluate(args) -> None:
   if torch.device(args.device).type == "cuda":
     torch.cuda.set_device(args.device)
   bundle, actor_state, runner, context_dim = load_local_checkpoint(args.checkpoint_dir)
-  env = make_env(args.motion_file, args.device, context_dim, args.seed, 1, horizon=True)
+  env = make_env(args.motion_file, args.device, context_dim, args.seed, 1, horizon=True,
+                 nconmax=args.nconmax)
   try:
+    contact_capacity = {"nconmax": env.unwrapped.cfg.sim.nconmax,
+                        "naconmax": env.unwrapped.sim.wp_data.naconmax}
     command = env.unwrapped.command_manager.get_term("motion")
     assert isinstance(command, HorizonMotionCommand)
     wm = build_world_model(runner, env, args.device)
@@ -312,6 +318,7 @@ def evaluate(args) -> None:
     checkpoint_files=checkpoint_files,
     motion=str(args.motion_file.resolve()),
     device=args.device,
+    contact_capacity=contact_capacity,
     sample_selection="uniform among source frames with full horizon",
     actions="closed-loop native policy recorded once, replayed open-loop in the world model",
     policy_history="first observation repeated at reset, then updated each step",
@@ -332,7 +339,7 @@ def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--checkpoint-dir", type=Path, required=True)
   parser.add_argument("--motion-file", type=Path, required=True)
-  parser.add_argument("--dataset-tag", choices=("smoke", "lafan"), required=True)
+  parser.add_argument("--dataset-tag", choices=("bones_seed_id", "lafan1_ood", "smoke", "lafan"), required=True)
   parser.add_argument("--label", required=True)
   parser.add_argument("--encoder", choices=("motion", "smpl"), required=True)
   parser.add_argument("--smpl-ori-mode", choices=("yaw", "3d"))
@@ -340,11 +347,13 @@ def main() -> None:
   parser.add_argument("--horizon", type=int, default=32)
   parser.add_argument("--seed", type=int, default=42)
   parser.add_argument("--device", default="cuda:0")
+  parser.add_argument("--nconmax", type=int, help="Override the MuJoCo Warp contact allocation")
   parser.add_argument("--output", type=Path, required=True)
   args = parser.parse_args()
   if (
     args.count < 1
     or not 1 <= args.horizon <= 32
+    or (args.nconmax is not None and args.nconmax < 1)
     or (args.encoder == "smpl") != (args.smpl_ori_mode is not None)
   ):
     parser.error(
