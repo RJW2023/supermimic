@@ -47,7 +47,7 @@ def write_csv(path: Path, rows: list[dict]) -> None:
 
 
 def check_horizon(
-  directory: Path, dataset: Path, domain: str
+  directory: Path, dataset: Path, domain: str, population: Path | None = None
 ) -> tuple[list[dict], dict]:
   source = directory / f"{domain}.csv"
   samples_path = source.with_suffix(".samples.json")
@@ -57,12 +57,27 @@ def check_horizon(
   if meta["contact_capacity"] != {"nconmax": 128, "naconmax": 128}:
     raise ValueError(f"Expected the contact capacity checked for LaFAN1 on {domain}")
   log = (directory / f"{domain}.log").read_text(encoding="utf-8", errors="replace")
-  if any(token in log for token in ("broadphase overflow", "narrowphase overflow")):
-    raise ValueError(f"Contact allocation overflow in the horizon evidence on {domain}")
+  if f"EXP2_HORIZON_COMPLETE {domain} imitate-sonic-70k 32 horizons" not in log or any(
+    token in log.lower() for token in ("broadphase overflow", "narrowphase overflow")
+  ):
+    raise ValueError(f"Missing terminal evidence or contact allocation overflow on {domain}")
   if Path(meta["motion"]).resolve() != dataset:
     raise ValueError(f"The horizon run used a different packed dataset on {domain}")
-  ends = np.load(dataset / "motion_ends.npy", allow_pickle=False)
+  selected_library = population or dataset
+  names = json.loads((selected_library / "motion_names.json").read_bytes())
+  ends = np.load(selected_library / "motion_ends.npy", allow_pickle=False)
   starts = np.r_[0, ends[:-1]]
+  if population is not None and meta["sampling_population"] != {
+    "clips": len(names),
+    "frames": int(ends[-1]),
+    "names_sha256": digest(population / "motion_names.json"),
+    "index_sha256": digest(population / "motion_ends.npy"),
+  }:
+    raise ValueError(f"The full sampling population changed on {domain}")
+  packed_ends = np.load(dataset / "motion_ends.npy", allow_pickle=False)
+  packed_starts = np.r_[0, packed_ends[:-1]]
+  packed_names = json.loads((dataset / "motion_names.json").read_bytes())
+  packed_clips = {name: index for index, name in enumerate(packed_names)}
   eligible = np.maximum(ends - starts - 32, 0)
   cumulative = np.cumsum(eligible)
   draws = np.random.default_rng(0).choice(int(cumulative[-1]), 256, replace=False)
@@ -74,17 +89,24 @@ def check_horizon(
     range(1, 33)
   ):
     raise ValueError(f"Incomplete v2 horizons for {domain}")
-  names = json.loads((dataset / "motion_names.json").read_bytes())
   expected_frames = starts[clip_positions] + offsets
   for index, (sample, clip, frame) in enumerate(
     zip(samples, clip_positions, expected_frames, strict=True), 1
   ):
+    name = names[clip]
+    offset = frame - starts[clip]
+    packed_clip = packed_clips[name]
+    if population is not None and (
+      sample["source_absolute_frame"] != frame
+      or packed_ends[packed_clip] - packed_starts[packed_clip] != ends[clip] - starts[clip]
+    ):
+      raise ValueError(f"The local replay clip or global source frame changed on {domain}")
     if (
       sample["sample"],
       sample["clip"],
       sample["absolute_frame"],
       sample["clip_start_frame"],
-    ) != (index, names[clip], frame, frame - starts[clip]):
+    ) != (index, name, packed_starts[packed_clip] + offset, offset):
       raise ValueError(
         f"The seed-0 sampling record changed on {domain} at draw {index}"
       )
@@ -110,19 +132,22 @@ def check_horizon(
     "frames": int(ends[-1]),
     "sampled_starts": 256,
     "device": meta["device"],
-    "motion_index_sha256": digest(dataset / "motion_ends.npy"),
+    "motion_index_sha256": digest(selected_library / "motion_ends.npy"),
     "sample_receipt_sha256": digest(samples_path),
     "contact_capacity": meta["contact_capacity"],
   }
-  if (dataset / "manifest.json").is_file():
-    lineage["dataset_manifest_sha256"] = digest(dataset / "manifest.json")
+  if (selected_library / "manifest.json").is_file():
+    lineage["dataset_manifest_sha256"] = digest(selected_library / "manifest.json")
+  if population is not None:
+    lineage.update(replay_clips=len(packed_names), replay_frames=int(packed_ends[-1]),
+                   replay_manifest_sha256=digest(dataset / "manifest.json"))
   return [{"domain": domain, **row} for row in native_rows], lineage
 
 
 def figure(directory: Path, rows: list[dict], records: dict) -> None:
   labels = {
-    "bones_seed_id": f"BONES-SEED ID · {records['bones_seed_id']['clips']} filtered clips",
-    "lafan1_ood": f"LaFAN1 OOD · {records['lafan1_ood']['clips']} filtered clips",
+    domain: f"{name} · {records[domain]['sampled_starts']} starts from {records[domain]['clips']:,} clips"
+    for domain, name in zip(DOMAINS, ("BONES-SEED ID", "LaFAN1 OOD"), strict=True)
   }
   fig, axes = plt.subplots(2, 2, figsize=(9.1, 6.0), sharex=True, layout="constrained")
   for ax, (metric, title) in zip(axes.flat, METRICS.items(), strict=True):
@@ -181,11 +206,14 @@ def main() -> None:
   for arg in ("horizon", "bones", "lafan", "output"):
     p.add_argument(f"--{arg}", required=True, type=lambda value: Path(value).resolve())
   p.add_argument("--throughput", type=Path)
+  p.add_argument("--bones-population", type=lambda value: Path(value).resolve())
+  p.add_argument("--throughput-bones", type=lambda value: Path(value).resolve())
   args = p.parse_args()
   args.output.mkdir(parents=True, exist_ok=True)
   records, horizon = {}, []
   for domain, dataset in zip(DOMAINS, (args.bones, args.lafan), strict=True):
-    rows, records[domain] = check_horizon(args.horizon, dataset, domain)
+    population = args.bones_population if domain == "bones_seed_id" else None
+    rows, records[domain] = check_horizon(args.horizon, dataset, domain, population)
     horizon.extend(rows)
   write_csv(args.output / "exp2_wm_horizon.csv", horizon)
   figure(args.output, horizon, records)
@@ -229,6 +257,14 @@ def main() -> None:
     throughput_figure(args.output, throughput)
     result["throughput_hardware_and_settings"] = {key: throughput[0][key] for key in settings}
     result["throughput_scope"] = "Sequential learned-dynamics rollout versus the native MuJoCo RL environment step"
+    if args.throughput_bones is not None:
+      performance_manifest = args.throughput_bones / "manifest.json"
+      performance_data = json.loads(performance_manifest.read_bytes())
+      result["throughput_datasets"] = {
+        "bones_seed_id": {"clips": performance_data["clips"], "frames": performance_data["frames"],
+                          "manifest_sha256": digest(performance_manifest)},
+        "lafan1_ood": {"clips": records["lafan1_ood"]["clips"], "frames": records["lafan1_ood"]["frames"]},
+      }
     result["throughput_status"] = {
       row["domain"] + ":" + row["num_envs"]: [row["native_status"], row["wm_status"]]
       for row in throughput

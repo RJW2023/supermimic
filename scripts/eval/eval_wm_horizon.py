@@ -11,12 +11,11 @@ from hashlib import file_digest, sha256
 from pathlib import Path
 
 import numpy as np
+import supermimic.tasks  # noqa: F401
 import torch
 from mjlab.tasks.registry import load_env_cfg
 from mjlab.utils.lab_api.math import yaw_quat
 from mjlab.utils.torch import configure_torch_backends
-
-import supermimic.tasks  # noqa: F401
 from supermimic.representations import extract_actor_goal, goal_window_indices
 from supermimic.runners.run_config import (
   check_representation_matches,
@@ -116,6 +115,37 @@ def sample_starts(ends: np.ndarray, horizon: int, count: int, seed: int):
       clips.tolist(), offsets.tolist(), (starts[clips] + offsets).tolist(), strict=True
     )
   )
+
+
+def population_starts(args, motion):
+  packed_ends = motion.motion_ends.cpu().numpy()
+  if args.sample_from is None:
+    return sample_starts(packed_ends, args.horizon, args.count, args.seed), None
+
+  names_path = args.sample_from / "motion_names.json"
+  ends_path = args.sample_from / "motion_ends.npy"
+  names = json.loads(names_path.read_bytes())
+  ends = np.load(ends_path, allow_pickle=False)
+  if len(ends) != len(set(names)) or np.any(np.diff(ends, prepend=0) < 1):
+    raise ValueError("Invalid full sampling population index")
+  draws = sample_starts(ends, args.horizon, args.count, args.seed)
+  packed_indices = {name: index for index, name in enumerate(motion.motion_names)}
+  packed_starts = np.r_[0, packed_ends[:-1]]
+  full_lengths = np.diff(ends, prepend=0)
+  local_lengths = packed_ends - packed_starts
+  mapped = []
+  for clip, offset, _ in draws:
+    local_clip = packed_indices.get(names[clip])
+    if local_clip is None or full_lengths[clip] != local_lengths[local_clip]:
+      raise ValueError(f"Sampled clip missing or changed in the replay pack: {names[clip]}")
+    mapped.append((local_clip, offset, int(packed_starts[local_clip]) + offset))
+  return mapped, {
+    "clips": len(names),
+    "frames": int(ends[-1]),
+    "names_sha256": sha256(names_path.read_bytes()).hexdigest(),
+    "index_sha256": sha256(ends_path.read_bytes()).hexdigest(),
+    "source_frames_in_draw_order": [frame for _, _, frame in draws],
+  }
 
 
 def squared_errors(world_state, native_state, num_joints):
@@ -257,9 +287,7 @@ def evaluate(args) -> None:
     actor.load_state_dict(actor_state)
     actor.eval()
     actor.set_slot_mix({args.encoder: 1.0})
-    starts = sample_starts(
-      command.motion.motion_ends.cpu().numpy(), args.horizon, args.count, args.seed
-    )
+    starts, population = population_starts(args, command.motion)
     initial, native, actions, context, terminated, samples = collect_native(
       args, env, wm, actor, command, smpl, starts
     )
@@ -326,6 +354,10 @@ def evaluate(args) -> None:
     root_position_error="RMS of Euclidean root position distance",
     samples=samples,
   )
+  if population is not None:
+    for sample, frame in zip(samples, population.pop("source_frames_in_draw_order"), strict=True):
+      sample["source_absolute_frame"] = frame
+    meta["sampling_population"] = population
   args.output.with_suffix(".samples.json").write_text(
     json.dumps(meta, indent=2) + "\n", encoding="utf-8"
   )
@@ -339,6 +371,7 @@ def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("--checkpoint-dir", type=Path, required=True)
   parser.add_argument("--motion-file", type=Path, required=True)
+  parser.add_argument("--sample-from", type=Path, help="Index of the full library from which the replay clips come")
   parser.add_argument("--dataset-tag", choices=("bones_seed_id", "lafan1_ood", "smoke", "lafan"), required=True)
   parser.add_argument("--label", required=True)
   parser.add_argument("--encoder", choices=("motion", "smpl"), required=True)
