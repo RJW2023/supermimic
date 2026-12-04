@@ -23,14 +23,14 @@
 
 ### 0.2 项目动机与核心推进主线（Motivation & Storyline，全员 & 报告核心主轴）
 
-> **一句话主线**：**复现 SuperMimic（G1 关节空间跟踪基线）→ 突破原工作“仅支持 G1 关节 encoder、无法直接遥操”的瓶颈 → 新增面向实时遥操作的 SMPL Encoder 并升级为双编码器联合训练 → 完成未见 LAFAN1 泛化评测与 Unitree G1 真机 PICO 遥操验证。**
+> **一句话主线**：**复现 SuperMimic（G1 关节空间跟踪基线）→ 突破原工作“仅支持 G1 关节 encoder、无法直接遥操”的瓶颈 → 新增面向实时遥操作的 SMPL Encoder 并升级为 SONIC 风格多路对齐双编码器联合训练 → 完成 Fig. 3(a) 域内/域外（BONES-SEED + LAFAN1）评测、联合训练 Loss 消融与 Unitree G1 真机 PICO 遥操验证。**
 
 ```mermaid
 flowchart LR
     M1["1. 主线起点：复现 SuperMimic<br/>可微世界模型 + 32 步 BPTT<br/>G1 motion encoder（离线跟踪高效）"]
     M2["2. 原工作局限（痛点）<br/>仅支持 G1 关节角输入 + 0.9 s 未来前瞻<br/>直接遥操被迫依赖在线 IK（延迟/失真）且非因果"]
-    M3["3. 核心改进：引入 SMPL Encoder<br/>直接编码人体 SMPL 骨架（零在线 IK）<br/>10 帧连续 0.18 s 因果窗口 + 3D 根朝向<br/>升级 SONIC 多路 BC 双编码器联合训练"]
-    M4["4. 闭环验证<br/>未见 LAFAN1 零样本泛化（OOD）<br/>SONIC MuJoCo 消融 + G1 真机 PICO 遥操"]
+    M3["3. 核心改进：引入 SMPL Encoder<br/>直接编码人体 SMPL 骨架（零在线 IK）<br/>10 帧连续 0.18 s 因果窗口 + 3D 根朝向<br/>升级 SonicAuxLoss 三路对齐联合训练"]
+    M4["4. 闭环验证<br/>Fig. 3(a) BONES-SEED(ID) & LAFAN1(OOD)<br/>世界模型保真度 + Loss 消融 + G1 真机遥操"]
     M1 --> M2 --> M3 --> M4
 ```
 
@@ -43,65 +43,59 @@ flowchart LR
    - 原版 SuperMimic **仅支持面向 G1 机器人关节空间的目标编码器（G1 `motion` encoder）**，在真实人形遥操作（如 PICO VR 遥操）场景下存在两道硬壁垒：
      - **跨具身输入壁垒（被迫依赖在线 IK 重定向）**：VR 设备采集的是人体骨架姿态（SMPL），而非 G1 的 29 维关节角。若强行沿用原版 G1 encoder，必须在推理前串接在线人体→G1 逆运动学（IK）重定向，不仅增加系统延迟，还会引入 IK 奇异抖动与跨体型比例失真；
      - **非因果前瞻壁垒（无法在线实时响应）**：原版 G1 `motion` encoder 依赖 `stride=5`、跨度约 **0.9 s 的未来动作前瞻**，适合离线动作库回放，但在实时遥操作中不可能预先获知人类未来 0.9 s 的动作。
-3. **核心改进：加入面向实时遥操作的 SMPL Encoder，并构建双编码器联合训练框架**
-   - **零 IK、因果化的原生 SMPL Encoder**：在 SuperMimic 的共享潜在空间与共享解码器架构中新增 **`smpl` encoder**，直接消费 10 帧连续 50 Hz（`stride=1`，**0.18 s** 短时因果窗口）的骨盆局部系 24 关节点人体 SMPL 坐标 + 机器人 3D 相对根朝向，直接映射至 32 维隐空间并由共享解码器输出 29-DOF G1 动作——**整条遥操链路完全消除在线 IK 重定向**，天然适配 PICO VR 实时流；
-   - **从单编码器消融演进至双编码器联合统一框架**：在保留复现基线 **`g1-only`**（同构上界）与消融基线 **`smpl-only`** 的前提下，采用 **SONIC 风格的多路 BC 对齐方式**将 `motion` 与 `smpl` 双编码器联合训练到同一共享潜在空间与共享解码器，使单个模型同时具备离线 G1 参考跟踪与实时人体遥操作能力，并借跨模态对齐增强跨具身泛化。
-4. **实验闭环与真机验证**：
-   - 在训练从未见过的 **LAFAN1** 数据集上检验跨具身与世界模型的**零样本 OOD 泛化**，并与 BONES-SEED 域内（ID）结果对照；
-   - 通过 SONIC DR、跨仿真动力学对齐（PD 增益、惯量补偿、0.25 s 平滑接管）与 Jetson Orin TensorRT + CUDA Graph 50 Hz 部署，完成从仿真复现到 **PICO 实时遥操 Unitree G1 真机**的端到端闭环验证。
+3. **核心改进：加入面向实时遥操作的 SMPL Encoder，并构建 SONIC 风格三路对齐双编码器联合框架**
+   - **零 IK、因果化的原生 SMPL Encoder**：在 SuperMimic 共享潜在空间与共享解码器架构中新增 **`smpl` encoder**，直接消费 10 帧连续 50 Hz（`stride=1`，**0.18 s** 短时因果窗口）的骨盆局部系 24 关节点人体 SMPL 坐标 + 机器人 3D 相对根朝向，直接映射至 32 维隐空间并由共享解码器输出 29-DOF G1 动作——**整条遥操链路彻底消除在线 IK 重定向**，天然适配 PICO VR 实时流；
+   - **SONIC 风格三路对齐联合训练（`SonicAuxLoss`，见 `rl-project-joint-bc` 分支 `1a560bf`）**：在联合训练 `motion`（G1）与 `smpl`（人体）双编码器时，引入独立于部署权重 `actor.pt` 的训练期辅助模块 `SonicAuxLoss`（权重保存于 `sonic_aux.pt`），包含三项核心对齐损失：
+     1. **`g1_recon`（`G1ReconLoss`，默认权重 `0.01`）**：训练期运动学解码器 `kin_decoder`（`MLP(32→512→1024→1024→640)`）从 `tanh` 隐向量重建归一化 G1 锚点目标；
+     2. **`g1_smpl_latent`（`G1SmplLatentLoss`，默认权重 `1.0`）**：在同状态下对齐 SMPL 与 G1 编码器的 **pre-`tanh` 隐向量** MSE；
+     3. **`reencoded_smpl_g1_latent`（`ReencodedSmplG1LatentLoss`，默认权重 `1.0`）**：将 SMPL 槽位重建出的 G1 目标重新送入 G1 编码器再编码，与原始 G1 pre-`tanh` 隐向量做循环一致性约束；
+     - 支持 `--runner.sonic-detach-anchor`（默认 `False` 双向协同对齐 vs. `True` 单向固定 G1 锚点）以及对比旧版 post-`tanh` 单向 Latent BC（`--runner.latent-bc-weight`）。
+4. **严谨验证与真机闭环**：
+   - 遵循 **SuperMimic 论文 Fig. 3(a) 协议**，在**筛选后的全量 BONES-SEED（In-Domain，129,484 条配对轨迹）**与**训练从未见过的筛选 LAFAN1（OOD 零样本）**双基准上对比 `imitate_sonic`（G1 & SMPL）与公开 **GEAR-SONIC**（G1 & SMPL）；
+   - 在上述同口径 BONES-SEED（ID）与 LAFAN1（OOD）上评测**世界模型 1–32 步开环保真度与吞吐加速比**；
+   - 开展**联合训练 Loss 设计消融实验**（控制训练步数重训并按统一 Fig. 3(a) 协议评估），验证三路对齐各项损失与双向梯度的贡献；
+   - 完成 **PICO VR 实时遥操与 Unitree G1 29-DOF 真机 TensorRT 部署验证**。
 
 ### 0.3 仓库地址与按成员分配的分支指引（必看！）
 
 - **GitHub 私有仓库**：`https://github.com/RJW2023/supermimic.git`（受邀协作者均可克隆与下载 Release）
-- **配套依赖仓库**：`https://github.com/HybridRobotics/mjlab_research.git`（已验证提交：`dd51a9fcc98791a2f0b018b3c7f71a3eefd5ecdd`，与 `supermimic` 放在同一父目录；仅训练与仿真组需要，纯写报告成员可按需跳过）
+- **配套依赖仓库**：`https://github.com/HybridRobotics/mjlab_research.git`（已验证提交：`dd51a9fcc98791a2f0b018b3c7f71a3eefd5ecdd`，与 `supermimic` 放在同一父目录；仅训练与仿真组需要，纯写报告成员可跳过）
 - **核心分支隔离规范**：
-  - `main`（`5d377af`）与 `smpl-encoder`（`a60cfd2`）为王人杰后续长期研发主干，**课程期间严禁任何人直接向 `main` 或 `smpl-encoder` 推送改动**。
-  - **`rl-project`** 为本课程唯一的统一汇总主分支（切自已合并的 `smpl-encoder` `a60cfd2`），内部用**同一套代码 + 配置参数**统一承载三类模型（G1 `motion` encoder、SMPL-only encoder、以及即将合入的 SONIC 多路 BC 联合模型），避免队友在多个割裂代码分支间反复切换。
+  - `main`（`5d377af`）与 `smpl-encoder` 为王人杰后续长期研发主干，**课程期间严禁任何人直接向 `main` 或 `smpl-encoder` 推送改动**。
+  - **`rl-project`** 为本课程唯一的统一汇总主分支（已合入 `scripts/eval/fig3a/` 评测套件与 `results/fig3a/` 全量 BONES-SEED 汇总）。
 
 #### 五人专属分支对照表
 
 | 成员 | 负责模块 | 专属工作分支 | 最终合入目标 | 协作与防冲突约定 |
 | :--- | :--- | :--- | :--- | :--- |
-| **王人杰、武瑞鑫** | 训练（含 SONIC 多路 BC 第三分支）+ 真机测试 | **`rl-project-joint-bc`** | `rl-project` | 两人共用该分支：修改代码前先 `git pull --rebase origin rl-project-joint-bc`；训练配置与真机日志分析按不同目录分工 |
-| **林家栋** | LAFAN1 筛选配对 + 全套仿真实验（Exp 0–4） | **`rl-project-sim-eval`** | `rl-project` | 独立开发 `scripts/eval/` 与 `results/sim/`，阶段性产出及时 PR 合入 `rl-project` 供报告组拉取 |
-| **李承坤、王梓鹏** | 最终报告撰写、自动出图建表与审校 | **`rl-project-report`** | `rl-project` | 两人拆文件防冲突：一人主写 `report/sections/{intro,related,method}.tex`，一人主写 `report/sections/{experiments,limitations,contributions}.tex` 与 `scripts/eval/plot_report_figures.py`；每次提交前先 `git pull --rebase origin rl-project-report` |
+| **王人杰、武瑞鑫** | 联合训练（`SonicAuxLoss`）+ Exp 3 Loss 消融训练 + 真机测试 | **`rl-project-joint-bc`** | `rl-project` | 两人共用该分支：修改代码前先 `git pull --rebase origin rl-project-joint-bc`；训练配置与真机日志分析按目录分工 |
+| **林家栋** | LAFAN1 筛选配对 + 仿真实验（Exp 1 / Exp 2 / Exp 3 评测） | **`rl-project-sim-eval`** | `rl-project` | 独立开发 `scripts/eval/` 与 `results/sim/`，阶段性产出及时 PR 合入 `rl-project` 供报告组拉取 |
+| **李承坤、王梓鹏** | 最终报告撰写、自动出图建表与审校 | **`rl-project-report`** | `rl-project` | 两人拆文件防冲突：一人主写 `report/sections/{intro,related,method}.tex`，一人主写 `report/sections/{experiments,limitations,contributions}.tex` 与 `scripts/eval/plot_report_figures.py`；提交前先 `git pull --rebase origin rl-project-report` |
 
-> **如何同步其他小组最新合并进 `rl-project` 的内容**：  
-> 每当有小组把成果 PR 合并到 `rl-project` 后，其他人在自己的工作分支执行：
+> **同步其他小组最新合并进 `rl-project` 的内容**：
 > ```bash
 > git fetch origin
 > git merge origin/rl-project
 > ```
-> 即可无痛拿到最新的代码或 `results/` 数据，无需切换离开自己的专属分支。
 
-### 0.4 共享数据与权重资产（GitHub Release）
+### 0.4 共享数据与权重资产（GitHub Releases）
 
-- **已发布 Release v1**：`https://github.com/RJW2023/supermimic/releases/tag/rl-project-assets-v1`
-  - `bones-seed-cci-smoke.tar.gz`（13.5 MB）：91 条配对 G1 + SMPL 烟雾与域内（ID）参考测试集
-  - `checkpoints-acp-official-g1.tar.gz`（153.0 MB）：官方 G1 `motion` encoder（`2026-11-20_14-47-20`、`2026-11-27_19-49-36/step_60000`）
-  - `checkpoints-acp-smpl-only.tar.gz`（202.2 MB）：SMPL-only encoder（`2026-11-20_14-48-20`、`2026-11-27_19-49-34/step_60000`、`2026-12-01_00-20-27/step_60000`）
-  - `checkpoint-joint-2026-11-16.tar.gz`（92.7 MB）：早期联合权重快照（供林家栋提前跑通多入口评测代码）
-  - `SHA256SUMS.txt`：完整性校验码
-- **后续 Release v2（待发布）**：王人杰与武瑞鑫完成 SONIC 多路 BC 联合训练后发布 `rl-project-assets-v2`，林家栋拉取后一键重跑脚本即可刷新全部最终表格与图。
+- **Release v2（当前主评测权重，已发布）**：`https://github.com/RJW2023/supermimic/releases/tag/rl-project-assets-v2`
+  - `checkpoint-imitate-sonic-70k.tar.gz`（96.5 MB）：解压至 `checkpoints/imitate_sonic/step_70000/`（含 `actor.pt`、`world_model.pt`、`critic.pt`、`sonic_aux.pt`；同时包含 G1 `motion` 与人体 `smpl` 双编码器，`obs_dim=93, hist=10, latent=32, sim_ctx_dim=36`，完整 3D 根朝向）
+  - `SHA256SUMS.txt`：校验码
+- **Release v1（历史单编码器参考与本地快速调试包）**：`https://github.com/RJW2023/supermimic/releases/tag/rl-project-assets-v1`
+  - 包含历史单编码器权重与 `bones-seed-cci-smoke.tar.gz`（仅可用于本地几秒钟代码冒烟调试，**不再作为报告中 Exp 1 / Exp 2 的正式基准数据集**）。
+- **公开 GEAR-SONIC ONNX 权重**：来自 NVIDIA 公开 GEAR-SONIC release（`model_encoder.onnx` + `model_decoder.onnx`，本地路径 `$HOME/reprod/SONIC/GR00T-WholeBodyControl/gear_sonic_deploy/policy/release`，CCI 路径 `/mnt/aoss/supermimic/checkpoints/sonic-release-6733128`）。
+- **Exp 3 Loss 消融权重（后续发布）**：王人杰与武瑞鑫完成各消融变体训练后打包发布 `rl-project-assets-v3`（或在 CCI 直接用 `scripts/eval/fig3a/evaluate.py` 评测后提交汇总 CSV）。
 
-> **⚠️ 合并后代码与历史权重兼容性提醒（仿真与真机均需注意）**：  
-> `rl-project` 基线提交 `a60cfd2` 引入了 CCI 侧的 **SONIC DR（`body_mass` 随机化，使 `SimContext` 从 33 维变为 36 维）** 与 **完整 3D 根朝向（`build_smpl_goal` 使用 `quat_inv(robot_quat)` 替代 `yaw_quat`）**。  
-> 而 `rl-project-assets-v1` 中的历史权重 `world_model.pt` 均为 **33 维** `SimContext`。评测脚本加载 `world_model.pt` 时必须**自动检查 `sim_context["mean"]` 维度**：为 33 维时在构造环境前 `env_cfg.events.pop("body_mass", None)`，为 36 维（新版权重）时保留 `body_mass`；同时支持 `--smpl-ori-mode {3d,yaw}` 兼容不同训练期权重并在 `runs_meta.json` 中如实登记。
+### 0.5 三大仿真实验 + 真机实验全景口径
 
-### 0.5 最终技术路线与实验对照口径
-
-1. **SuperMimic 复现与配对数据构建**：在 BONES-SEED 数据集上复现 GenCoord 可微世界模型与 G1 `motion` encoder，构建 50 Hz 配对 G1–SMPL 数据流水线（`prepare_bones_seed.py`，99.9946% 精确 ID/镜像匹配）。
-2. **基于 SONIC 多路 BC 对齐的双编码器联合训练框架（最终主方法）**：
-   - `rl-project-joint-bc` 分支将双编码器联合训练升级为 **SONIC 风格的多路 BC / 跨模态隐空间对齐方式**（参考 SONIC `universal_token_modules.py`、`token_losses.py` 与 `g1_recon_and_all_latent.yaml`），替代原先简单的单向 stop-grad anchor BC；
-   - **完整三组对照体系**：
-     - **Baseline 1（同构上界 / 复现基线）**：`g1-only`（仅 `motion` encoder，10 帧 `stride=5`，0.9 s 前瞻）；
-     - **Baseline 2（单编码器消融）**：`smpl-only`（仅 `smpl` encoder，10 帧连续 50 Hz `stride=1`，0.18 s 因果窗口，零在线 IK）；
-     - **Ours（最终统一框架）**：`joint-sonic-bc`（SONIC 多路 BC 对齐联合训练的 `motion + smpl` 双编码器模型，推理时分别评测 `joint-motion` 与 `joint-smpl` 两个入口）。
-   - *(最终采用的具体多路 BC 损失项与系数统一记录于 `results/training/runs_meta.json`，报告撰写严格以最终代码与该文件为准。)*
-3. **未见 LAFAN1 零样本泛化评测（OOD）+ BONES-SEED（ID）双基准**：
-   - 全程仅在 BONES-SEED 上训练，Exp 1 与 Exp 2 主打**训练从未见过的筛选配对 LAFAN1 数据集（OOD 零样本泛化）**，同时与 `bones-seed-cci-smoke`（91 条，ID）对比。
-4. **SONIC DR / 3D 朝向、实时 PICO 遥操作与 Unitree G1 29-DOF 真机部署**：
-   - 包含躯干/手腕质量惯量缩放 DR、完整 3D 根朝向、SONIC Balance Idle ↔ SMPL Pose 0.25 s 平滑接管、三类硬安全看门狗、以及 Jetson Orin 上的 TensorRT FP32 + CUDA Graph 50 Hz 推理与 `RealDeployLogger` 遥测。
+| 实验模块 | 评测基准与数据 | 对比对象 | 核心指标与产出 |
+| :--- | :--- | :--- | :--- |
+| **Exp 1：主实验（参考 SuperMimic 论文 Fig. 3(a)）** | **In-Domain**：筛选后的全量 BONES-SEED（129,484 条配对轨迹，已落盘 `results/fig3a/`）<br>**Out-of-Domain**：训练未见的筛选 LAFAN1 配对集（`datasets/lafan1-eval-paired/`） | ① `imitate-sonic-g1`（70k，以及 BONES-SEED 上的 20k/40k/70k 演进）<br>② `imitate-sonic-smpl`（70k，及 20k/40k/70k）<br>③ 公开 `sonic-g1`（GEAR-SONIC ONNX）<br>④ 公开 `sonic-smpl`（GEAR-SONIC ONNX） | Fig. 3(a) 统一协议（首帧启动、50 Hz、`foot_friction=1.0`、零噪声/无 DR）：`mean_normalized_return`、`frame_weighted_normalized_return`、`mean_episode_reward`、`failed_clips / total_clips`（LAFAN1 可附按动作类别拆解） |
+| **Exp 2：世界模型保真度与吞吐基准** | **In-Domain**：筛选后的 BONES-SEED（抽样评估）<br>**Out-of-Domain**：筛选后的 LAFAN1 | `imitate_sonic` 70k 的 `WorldModel.dynamics`（`sim_ctx_dim=36`）vs. MuJoCo 真实步进 | ① $H=1 \dots 32$ 步开环累积误差（`root_pos_rmse_m`、`root_ori_err_rad`、`joint_pos_rmse_rad`、`joint_vel_rmse_rads`），对比 ID vs. OOD；<br>② 不同 `num_envs`（64–4096）下 World Model vs. MuJoCo 吞吐与加速比 |
+| **Exp 3：联合训练 Loss 设计消融（基于 `rl-project-joint-bc` `SonicAuxLoss`）** | 统一控制训练步数重训后，在 **筛选后的 BONES-SEED（ID）** 与 **筛选后的 LAFAN1（OOD）** 上按 Fig. 3(a) 协议评测 | 基于 `1a560bf` 代码开关做受控消融：<br>① **Full `SonicAuxLoss`**（`recon=0.01, latent=1.0, cycle=1.0, detach=False`）<br>② **w/o Cycle**（`reencoded_smpl_g1_latent_weight=0`）<br>③ **Latent-only**（`recon=0, cycle=0, latent=1.0`）<br>④ **Unidirectional Anchor**（`sonic_detach_anchor=True`）<br>⑤ **Legacy Post-`tanh` BC**（`latent_bc_weight=0.1`，关闭 SONIC 三项）或 **No Alignment**（全部为 0） | 各消融变体在 G1 与 SMPL 两个编码器入口的 `mean_normalized_return`、`failed_clips`、以及训练期 `g1_smpl_latent_loss` / `g1_recon_loss` / `reencoded_smpl_g1_latent_loss` 收敛曲线 |
+| **Exp 4（真机实验）：Unitree G1 29-DOF 部署与遥测分析** | 真实 29-DOF Unitree G1 + PICO VR | ① Jetson Orin：PyTorch vs. TensorRT + CUDA Graph<br>② 真机数据集回放（`replay` / `replay-g1`）与 PICO 实时遥操（含成功与典型失败日志） | `step_ms` 延迟分布（Mean/P50/P95/P99 vs. 20 ms 红线）、关键关节 `cmd_q` vs. `q`、`upright`、`effort_scale_min` 与失败案例诊断 |
 
 ### 0.6 给所有成员与 AI Agent 的全局红线
 
@@ -117,16 +111,20 @@ flowchart LR
 
 ```text
 supermimic/
-├── checkpoints/                  # 从 GitHub Release 解压（.gitignore 已忽略，严禁入库）
+├── checkpoints/
+│   └── imitate_sonic/step_70000/ # 从 Release v2 解压（.gitignore 已忽略，严禁入库）
 ├── datasets/
-│   ├── bones-seed-cci-smoke/     # 从 Release v1 解压（91 条 ID 集，严禁入库）
-│   └── lafan1-eval-paired/       # 林家栋筛选打包的 OOD 测试集（严禁入库，打包发 Release/网盘）
+│   ├── bones-seed-paired/        # 筛选后的全量 BONES-SEED（CCI /mnt/aoss，129,484 条，严禁入库）
+│   └── lafan1-eval-paired/       # 林家栋筛选打包的未见 LAFAN1 OOD 测试集（严禁入库）
 ├── scripts/
-│   └── eval/                     # 筛选、评测与自动出图脚本（纳入 Git）
+│   └── eval/
+│       ├── fig3a/                # 已合入 rl-project：Fig. 3(a) 评测套件（支持 imitate_sonic + 公开 SONIC）
+│       └── ...                   # Exp 2、LAFAN1 筛选、Exp 3 汇总、自动出图脚本（纳入 Git）
 ├── results/
+│   ├── fig3a/                    # 已合入 rl-project：全量 129,484 条 BONES-SEED 的 imitate_sonic & 公开 SONIC 汇总
 │   ├── training/                 # wandb_curves.csv, runs_meta.json（纳入 Git）
-│   ├── sim/                      # lafan_filter_manifest.csv, exp1/2/3 CSV & JSON（纳入 Git）
-│   ├── real_deploy/              # real_summary.json 与精简后的代表性时序 CSV（纳入 Git，原始大日志勿整包入库）
+│   ├── sim/                      # lafan_filter_manifest.csv, exp1_lafan*, exp2_*, exp3_loss_ablation*（纳入 Git）
+│   ├── real_deploy/              # real_summary.json 与精简后的代表性时序 CSV（纳入 Git）
 │   └── media/                    # 小型截图可入库，大型 .mp4 走外链并在 links.md 记录
 └── report/                       # LaTeX 源码、矢量图 figures/*.pdf 与终版 final_report.pdf（纳入 Git）
 ```
@@ -137,11 +135,10 @@ supermimic/
 
 ---
 
-### 角色 A：王人杰 & 武瑞鑫（训练 + 真机测试）
+### 角色 A：王人杰 & 武瑞鑫（联合训练 + Exp 3 Loss 消融训练 + 真机测试）
 
-- **专属分支**：`rl-project-joint-bc`（目标合入：`rl-project`）
-- **核心源码索引**：`src/supermimic/scripts/train.py`、`src/supermimic/runners/supermimic_runner.py`、`src/supermimic/models.py`、`src/supermimic/tasks/smpl.py`、`src/supermimic/tasks/env_cfgs.py`、`src/supermimic/sim_context.py`、`deploy/g1`、`src/supermimic/utils/trt_runtime.py`、`src/supermimic/utils/real_deploy_logger.py`
-- **SONIC 多路 BC 参考源码**：`/home/lkc/reprod/SONIC/GR00T-WholeBodyControl/gear_sonic/trl/modules/universal_token_modules.py`、`gear_sonic/trl/losses/token_losses.py`
+- **专属分支**：`rl-project-joint-bc`（目标合入：`rl-project`；已包含 `1a560bf` / `801d347` `SonicAuxLoss` 实现）
+- **核心源码索引**：`src/supermimic/models.py`（`MultiEncoderAE`、`SonicAuxLoss`）、`src/supermimic/learners/policy_learner.py`、`src/supermimic/runners/supermimic_runner.py`、`src/supermimic/scripts/train.py`、`src/supermimic/tasks/smpl.py`、`src/supermimic/tasks/env_cfgs.py`、`deploy/g1`、`src/supermimic/utils/trt_runtime.py`、`src/supermimic/utils/real_deploy_logger.py`
 
 #### A.1 完整下载与环境准备（本地工作站 / 武瑞鑫机器 / CCI）
 
@@ -152,58 +149,59 @@ git clone https://github.com/RJW2023/supermimic.git
 git clone https://github.com/HybridRobotics/mjlab_research.git
 (cd mjlab_research && git checkout dd51a9fcc98791a2f0b018b3c7f71a3eefd5ecdd)
 
-# 2. 切到专属开发分支 rl-project-joint-bc
+# 2. 切到专属开发分支 rl-project-joint-bc 并同步最新 rl-project
 cd ~/supermimic_ws/supermimic
 git fetch origin
 git checkout -b rl-project-joint-bc origin/rl-project-joint-bc
+git merge origin/rl-project
 
 # 3. 安装 Python 3.13 环境
 uv sync --locked
 
-# 4. 如需在本地拉取已有权重与 smoke 数据集（CCI 上可直接用 /mnt/aoss）
-gh release download rl-project-assets-v1 -R RJW2023/supermimic -D /tmp/sm-assets
-(cd /tmp/sm-assets && sha256sum -c SHA256SUMS.txt)
-for f in /tmp/sm-assets/*.tar.gz; do tar -xzf "$f"; done
+# 4. 拉取已发布的 imitate_sonic 70k 主权重（Release v2）
+gh release download rl-project-assets-v2 -R RJW2023/supermimic -D /tmp/sm-assets-v2
+(cd /tmp/sm-assets-v2 && sha256sum -c SHA256SUMS.txt)
+tar -xzf /tmp/sm-assets-v2/checkpoint-imitate-sonic-70k.tar.gz
 ```
-*(若在 CCI 集群已有 `/mnt/afs/supermimic_ws/supermimic`，直接 `git fetch origin && git checkout -b rl-project-joint-bc origin/rl-project-joint-bc` 即可，勿覆盖本地 `main`/`smpl-encoder`。)*
+*(在 CCI 上复用 `/mnt/afs/supermimic_ws/supermimic` 与 `/mnt/aoss/supermimic/datasets/bones-seed-paired`，直接切至 `rl-project-joint-bc` 即可。)*
 
 #### A.2 核心开发与实验任务
 
-1. **开发并训练 SONIC 风格多路 BC 对齐的联合模型（第三分支核心）**：
-   - 在 `rl-project-joint-bc` 上以**配置开关**方式实现 SONIC 多路 BC 对齐，**务必保持向后兼容**（不破坏原有 `g1-only` 与 `smpl-only` 的训练入口及推理权重加载，辅助重建/循环一致性头仅训练期生效，不影响推理导出的 `actor.pt` 接口）。
-   - 收敛后在 CCI 或本机导出 W&B 离线日志至 `results/training/wandb_curves.csv`，并在 `results/training/runs_meta.json` 完整记录 `g1-only`、`smpl-only`、`joint-sonic-bc` 的 commit、配置、`sim_ctx_dim`（33/36）、朝向方式（3D/yaw）与多路 BC 损失权重。
-   - 将新版联合权重打包并上传为 GitHub Release `rl-project-assets-v2`（通知林家栋拉取刷新 Exp 1/2/3）：
-     ```bash
-     tar --mode='u+rwX,go+rX,go-w' -czf checkpoint-joint-sonic-bc.tar.gz checkpoints/<your_joint_dir>
-     sha256sum checkpoint-joint-sonic-bc.tar.gz > SHA256SUMS_v2.txt
-     gh release create rl-project-assets-v2 -R RJW2023/supermimic \
-       --target rl-project \
-       --title "RL Project Assets v2 (SONIC Multi-Way BC Joint Checkpoint)" \
-       checkpoint-joint-sonic-bc.tar.gz SHA256SUMS_v2.txt
-     ```
+1. **完善联合训练代码合入 + 完成 Exp 3 联合训练 Loss 消融训练（CCI 集群）**：
+   - 将 `rl-project-joint-bc`（含 `SonicAuxLoss`，commit `1a560bf`）尽早通过 PR 合入 `rl-project`，使全员与报告组直接基于最新联合训练源码工作。
+   - 基于 `SuperMimicRunnerCfg` 中的 5 个核心 Loss 开关，在**相同训练步数预算、相同数据（`bones-seed-paired`）与相同 DR 配置**下跑受控消融训练（如每组统一到 20k 或 40k 步，与 `imitate_sonic` 同 step 点公平对比）：
+     - **Full `SonicAuxLoss`（基准，已有 `imitate_sonic` 20k/40k/70k）**：`--runner.sonic-g1-recon-weight 0.01 --runner.sonic-g1-smpl-latent-weight 1.0 --runner.sonic-reencoded-smpl-g1-latent-weight 1.0 --runner.sonic-detach-anchor False --runner.latent-bc-weight 0.0`
+     - **w/o Cycle Consistency**：`--runner.sonic-reencoded-smpl-g1-latent-weight 0.0`（保留 `g1_recon=0.01` 与 `g1_smpl_latent=1.0`）
+     - **Latent-Only（无 `kin_decoder`）**：`--runner.sonic-g1-recon-weight 0.0 --runner.sonic-reencoded-smpl-g1-latent-weight 0.0 --runner.sonic-g1-smpl-latent-weight 1.0`
+     - **Unidirectional Anchor**：`--runner.sonic-detach-anchor True`（其余同 Full）
+     - **No Alignment（或 Legacy Post-`tanh` BC）**：全部 SONIC 项设 `0.0`（可选加一组 `--runner.latent-bc-weight 0.1` 对照旧版单向 post-`tanh` BC）
+   - 导出 `imitate_sonic` 主 run 及各消融 run 的 W&B 训练曲线至 `results/training/wandb_curves.csv`（含 `Loss/state`、`Policy/reward`、`Policy/value_function`、`Policy/g1_recon_loss`、`Policy/g1_smpl_latent_loss`、`Policy/reencoded_smpl_g1_latent_loss`、`Policy/sonic_aux_loss`），并把所有超参数与路径记录于 `results/training/runs_meta.json`。
+   - 将消融 checkpoint 打包发布为 `rl-project-assets-v3`（供林家栋统一在筛选后的 LAFAN1 上评测；全量 BONES-SEED 的 Fig. 3(a) 评测可直接在 CCI 上用 `scripts/eval/fig3a/evaluate.py` 跑完并把汇总 CSV 提交到 `results/sim/exp3_loss_ablation.csv`）。
 2. **Unitree G1 29-DOF 真机定量测试与日志整理**：
    - **安全前提**：必须在悬吊保护架保护下由人工操作启动，等待 `LowState ready` → 人工 Enter 进入 3 秒 `InitControl` → 落地站稳后再进 `Planner Idle` 与 `Pose`。
    - **必测 3 项**：
      1. Jetson Orin 推理延迟对比：`--backend torch` vs. `--backend trt`（先执行 `~/supermimic/deploy/g1 build-trt`），统计 `step_ms` 的 Mean / P50 / P95 / P99 与超时比例（>20 ms）；
-     2. 真机数据集回放对比：`deploy/g1 replay <clip>`（SMPL 入口）vs. `deploy/g1 replay-g1 <clip>`（G1 入口），至少覆盖 `dancing_routine_1_003__A082_M` 与 1 条步态/动作片段；
+     2. 真机数据集回放对比：`deploy/g1 replay <clip>`（`imitate_sonic` SMPL 入口）vs. `deploy/g1 replay-g1 <clip>`（`imitate_sonic` G1 入口）；
      3. 真机 PICO 实时遥操（`deploy/g1 control` + 本地 `deploy/g1 pico`）：录制完整成功动作录像与日志，**并务必保留至少 1 个真实失败或安全保护触发日志**（如 `Excessive tilt`、`effort_scale_min` 饱和）供报告做负结果诊断。
-   - 使用离线分析脚本汇总为 `results/real_deploy/real_summary.json` 与精简 Pose 阶段时序 CSV（仅保留关键关节与诊断列，控制体积在几 MB 内以便入库）。
+   - 使用离线分析脚本汇总为 `results/real_deploy/real_summary.json` 与精简 Pose 阶段时序 CSV（单文件 < 5 MB）。
 
 #### A.3 完整测试与验收清单（提交前必跑）
 
 ```bash
-# 1. 全量单元测试通过
+# 1. 全量单元测试通过（含 test_multi_encoder_ae.py 与 test_policy_learner.py 中新增的 SonicAuxLoss 测试）
 uv run --no-sync pytest -q
 
-# 2. 多路 BC 联合训练快速冒烟（在带 GPU 机器跑极少步数，确认前向/反向/日志无 NaN 或维度报错）
-# （具体 CLI 开关以你们在 rl-project-joint-bc 上实现的为准）
+# 2. Fig. 3(a) 联合权重冒烟验证（确认 imitate_sonic 70k 两个入口均可正常加载评测）
+uv run --no-sync python -u scripts/eval/fig3a/evaluate.py imitate-sonic-g1 \
+  --dataset datasets/bones-seed-cci-smoke \
+  --checkpoint checkpoints/imitate_sonic/step_70000 \
+  --output /tmp/fig3a-check --num-envs 4 --limit 4
+uv run --no-sync python -u scripts/eval/fig3a/evaluate.py imitate-sonic-smpl \
+  --dataset datasets/bones-seed-cci-smoke \
+  --checkpoint checkpoints/imitate_sonic/step_70000 \
+  --output /tmp/fig3a-check --num-envs 4 --limit 4
 
-# 3. 向后兼容推理测试：确认 g1-only / smpl-only / 新版 joint 都能正常无头加载运行
-uv run --no-sync -m supermimic.scripts.play SuperMimic-GenCoord-G1 \
-  --checkpoint-dir checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-27_19-49-34/step_60000 \
-  --motion-file datasets/bones-seed-cci-smoke --initial-task smpl --viewer headless --num-steps 100
-
-# 4. 校验导出文件非空且无 NaN（训练曲线 + 真机统计）
+# 3. 校验导出的训练曲线与真机汇总 JSON/CSV 非空且无 NaN
 uv run --no-sync python -c "
 import json, pandas as pd
 from pathlib import Path
@@ -219,7 +217,7 @@ for p in ['results/training/runs_meta.json', 'results/real_deploy/real_summary.j
 #### A.4 完整提交与合入 `rl-project` 指引
 
 ```bash
-# 1. 先检查状态，确保没有误追踪大文件（.pt/.npy/.mp4/.tar.gz）
+# 1. 先检查状态，确保没有误追踪大文件（.pt/.npy/.npz/.mp4/.tar.gz）
 git status
 
 # 2. 双人同分支防冲突：先拉取同伴最新提交
@@ -227,27 +225,27 @@ git pull --rebase origin rl-project-joint-bc
 
 # 3. 暂存代码、训练曲线、元信息与精简真机汇总结果
 git add src/ tests/ scripts/eval/ results/training/ results/real_deploy/
-git diff --cached --stat   # 再次肉眼确认无大文件！
+git diff --cached --stat
 
 # 4. 提交并推送至专属分支
-git commit -m "feat(joint-bc): add SONIC multi-way BC alignment and real deploy summaries"
+git commit -m "feat(joint-bc): merge SonicAuxLoss ablation curves and real G1 deploy summaries"
 git push -u origin rl-project-joint-bc
 
 # 5. 发起 PR 合入 rl-project（不要合入 main 或 smpl-encoder！）
 gh pr create --base rl-project --head rl-project-joint-bc \
-  --title "Merge SONIC multi-way BC joint training and real G1 results" \
-  --body "Includes backward-compatible joint training code, W&B curves, runs_meta.json, and real G1 summary logs."
+  --title "Merge SonicAuxLoss joint training, loss ablation, and real G1 results" \
+  --body "Includes SonicAuxLoss code, W&B curves, runs_meta.json, and real G1 telemetry summaries."
 ```
 
 #### A.5 给 AI Agent 的 Prompt 模板
 
-> **Prompt A1（导出 W&B 训练曲线与多路 BC 元信息）**
+> **Prompt A1（导出 `imitate_sonic` 与 Exp 3 Loss 消融的 W&B 训练曲线及元信息）**
 > ```text
-> 请阅读 TEAM_GUIDE.md 第 0 节与角色 A 的要求，确认当前处于 rl-project-joint-bc 分支。
-> 我已准备好 g1-only、smpl-only 和 SONIC 多路 BC 联合训练三个 run 的 W&B 离线日志目录：<填入路径>。
+> 请阅读 TEAM_GUIDE.md 第 0 节与角色 A 的要求，核对 src/supermimic/models.py 中的 SonicAuxLoss 与 src/supermimic/runners/supermimic_runner.py 中的配置字段，确认当前处于 rl-project-joint-bc 分支。
+> 我已准备好 imitate_sonic 主训练与各 Loss 消融 run 的 W&B 离线日志目录：<填入路径>。
 > 请在 scripts/eval/ 下编写 export_training_curves.py：
-> 1. 提取每个 run 随训练步数变化的 Loss/state、Policy/reward、Policy/value_function 及多路 BC / 隐空间对齐损失项与评估指标；
-> 2. 导出至 results/training/wandb_curves.csv，并将各权重的路径、commit、sim_ctx_dim（33 或 36）、根朝向方式（3D 或 yaw）、SONIC DR 配置、多路 BC 损失项与系数写入 results/training/runs_meta.json；
+> 1. 提取每个 run 随训练步数变化的 Loss/state、Policy/reward、Policy/value_function、Policy/g1_recon_loss、Policy/g1_smpl_latent_loss、Policy/reencoded_smpl_g1_latent_loss、Policy/sonic_aux_loss、Policy/bc_loss；
+> 2. 导出至 results/training/wandb_curves.csv，并将各消融 run 的配置（sonic_g1_recon_weight、sonic_g1_smpl_latent_weight、sonic_reencoded_smpl_g1_latent_weight、sonic_detach_anchor、latent_bc_weight、总步数、checkpoint 路径）写入 results/training/runs_meta.json；
 > 3. 运行脚本验证输出无 NaN，并确保 uv run --no-sync pytest -q 通过。
 > ```
 
@@ -263,12 +261,15 @@ gh pr create --base rl-project --head rl-project-joint-bc \
 
 ---
 
-### 角色 B：林家栋（LAFAN1 筛选 + 仿真实验）
+### 角色 B：林家栋（LAFAN1 筛选 + 三大仿真实验）
 
 - **专属分支**：`rl-project-sim-eval`（目标合入：`rl-project`）
-- **核心源码索引**：`src/supermimic/scripts/prepare_bones_seed.py`（`FeasibilityFilter` / `resample_g1` / `read_smpl`）、`src/supermimic/tasks/smpl.py`、`src/supermimic/scripts/play_acp_smpl.py`、`src/supermimic/scripts/cci_replay.py`、`src/supermimic/utils/tracking_reward.py`、`src/supermimic/scripts/benchmark.py`、`src/supermimic/utils/sonic_pose_sim.py`、`src/supermimic/utils/g1_teleop_policy.py`
+- **核心源码索引**：
+  - Fig. 3(a) 官方评测套件（已合入 `rl-project`）：`scripts/eval/fig3a/evaluate.py`、`scripts/eval/fig3a/sonic_policy.py`、`scripts/eval/fig3a/sonic_control.json`、`scripts/eval/fig3a/summarize.py`、`scripts/eval/fig3a/run_fig3a.sh`、`scripts/eval/fig3a/README.md`
+  - 已落盘的全量 BONES-SEED Fig. 3(a) 结果：`results/fig3a/imitate_sonic_bones_seed_summary.csv`、`results/fig3a/sonic_public_bones_seed_summary.csv`
+  - 数据筛选与世界模型：`src/supermimic/scripts/prepare_bones_seed.py`、`src/supermimic/tasks/smpl.py`、`src/supermimic/models.py`、`src/supermimic/learners/wm_learner.py`、`src/supermimic/scripts/benchmark.py`
 
-#### B.1 完整下载与环境准备（从零一步到位）
+#### B.1 完整下载与环境准备（含拉取最新 `rl-project` 与 Release v2）
 
 ```bash
 # 1. 创建工作区并克隆仓库 + 配套 mjlab_research（必须放在同级目录！）
@@ -277,44 +278,52 @@ git clone https://github.com/RJW2023/supermimic.git
 git clone https://github.com/HybridRobotics/mjlab_research.git
 (cd mjlab_research && git checkout dd51a9fcc98791a2f0b018b3c7f71a3eefd5ecdd)
 
-# 2. 切到林家栋专属分支 rl-project-sim-eval
+# 2. 切到林家栋专属分支 rl-project-sim-eval 并合并最新 rl-project（拿到 scripts/eval/fig3a/ 与 results/fig3a/）
 cd ~/supermimic_ws/supermimic
 git fetch origin
 git checkout -b rl-project-sim-eval origin/rl-project-sim-eval
+git merge origin/rl-project
 
 # 3. 安装 Python 3.13 锁文件依赖（Linux + CUDA GPU）
 uv sync --locked
 
-# 4. 下载并校验 GitHub Release v1 中的现有权重与 91 条 smoke 测试集
+# 4. 下载并校验 GitHub Release v2 中的 imitate_sonic 70k 主权重
 gh auth login   # 若尚未登录 GitHub CLI
-gh release download rl-project-assets-v1 -R RJW2023/supermimic -D /tmp/sm-assets
-(cd /tmp/sm-assets && sha256sum -c SHA256SUMS.txt)
-for f in /tmp/sm-assets/*.tar.gz; do tar -xzf "$f"; done
+gh release download rl-project-assets-v2 -R RJW2023/supermimic -D /tmp/sm-assets-v2
+(cd /tmp/sm-assets-v2 && sha256sum -c SHA256SUMS.txt)
+tar -xzf /tmp/sm-assets-v2/checkpoint-imitate-sonic-70k.tar.gz
 
-# 5. 确认解压结果（应看到 datasets/bones-seed-cci-smoke 和 checkpoints/）
-ls -lh datasets/bones-seed-cci-smoke checkpoints/
+# 5. 确认主权重与 Fig. 3(a) 套件就位
+ls -lh checkpoints/imitate_sonic/step_70000 scripts/eval/fig3a results/fig3a
 ```
-*(后续王人杰发布 `rl-project-assets-v2` 并合入 `rl-project` 后，执行 `git fetch origin && git merge origin/rl-project` + `gh release download rl-project-assets-v2 -R RJW2023/supermimic -D /tmp/sm-assets-v2` 解压，即可一键重跑脚本刷新联合模型结果。)*
+*(若需在本机同时评测公开 GEAR-SONIC ONNX，请准备包含 `model_encoder.onnx` 与 `model_decoder.onnx` 的目录并在命令行通过 `--sonic-dir` 指定。)*
 
-#### B.2 五大仿真任务清单（B0 前置 + B1–B4 核心产出）
+#### B.2 核心仿真任务清单（前置 B0 + 三大正式实验 Exp 1 / Exp 2 / Exp 3）
 
 1. **Sim-Exp 0（前置）：训练未见 LAFAN1 数据集的筛选、G1–SMPL 配对与打包**
-   - 复用 `prepare_bones_seed.py` 的 `FeasibilityFilter`（`elevated_support`、`ground_penetration`、`floating_feet`）与名称过滤表（剔除依赖障碍物/地形/极端非平地翻滚片段）。
-   - 按 clip ID 对齐 LAFAN1 的 G1 重定向轨迹与 SMPL 人体姿态，核验时长误差 ≤ 1 帧并统一重采样到 50 Hz，转换至 Z-up + 去除 SMPL rest pose 旋转，保存为 `datasets/lafan1-eval-paired/`（含 `smpl_frames.npy` float16 `(T, 76)` 与全部 G1 `.npy`）。
-   - 导出透明筛选清单 `results/sim/lafan_filter_manifest.csv`（原始总条数、保留/拒绝原因、最终帧数、动作大类）。
-2. **Sim-Exp 1（主实验）：未见 LAFAN1（OOD 零样本）+ BONES-SEED Smoke（ID 对照）跨模型评测**
-   - 严格采用 CCI 对齐设置（5 ms 物理步、50 Hz 控制、无逐帧观测扰动、`action_noise=0`、10 帧连续历史、固定编码器偏置补偿、回放力矩限幅），**自动兼容 33 维与 36 维 `SimContext` 权重**。
-   - 评测 4 组入口：`g1-only`、`smpl-only`、`joint-motion`、`joint-smpl`。
-   - 输出 `results/sim/exp1_lafan_per_clip.csv`、`results/sim/exp1_smoke_per_clip.csv`、`results/sim/exp1_summary.json`、`results/sim/exp1_category_breakdown.csv`（指标：`completion_rate`、`mean_norm_length`、`global_mpbpe_mm`、`local_mpbpe_mm`、`body_ori_err_rad`、`mpjae_rad`、`mean_tracking_reward`）。
-3. **Sim-Exp 2（世界模型保真度与吞吐基准）**
-   - 在 **未见 LAFAN1（OOD）** 与 **`bones-seed-cci-smoke`（ID）** 上采样 256 个起始状态，评测 `WorldModel.dynamics` 相对 MuJoCo 在 $H=1 \dots 32$ 步的开环累积误差，输出 `results/sim/exp2_wm_horizon.csv`；
-   - 改造 `benchmark.py` 支持本地 `--checkpoint-dir` 与 `--motion-file`，测 `num_envs ∈ [64..4096]` 下 World Model vs. MuJoCo 吞吐与加速比，输出 `results/sim/exp2_throughput.csv`。
-4. **Sim-Exp 3（SONIC MuJoCo Sim-to-Sim 动力学对齐消融）**
-   - 在 10 条代表性片段（含 `dancing_routine_1_003__A082_M`、`body_check_001__A361` 及 LAFAN1 步行/转身片段）对比完整方案 vs. 逐项关闭 PD 对齐 / 惯量与踝补偿 / 0.25 s 渐变 / 零动作噪声。
-   - 输出 `results/sim/exp3_sim2sim_ablation.csv`、`results/sim/exp3_timeseries_dancing.csv`，以及完整配置下的仿真关节轨迹 `results/sim/sim_replay_dancing.csv`（供报告组做 Sim-vs-Real 波形叠加）。
-   - *(若本机未装 SONIC `.venv_teleop` 与 `GR00T-WholeBodyControl-Balance.onnx`，先完成 Exp 0/1/2 并 PR 合入 `rl-project`，再与王人杰协同补跑 Exp 3。)*
-5. **Sim-Exp 4（可视化对比视频）**
-   - 录制 2–3 条未见 LAFAN1 与 BONES-SEED 片段的对比视频（左 `g1-only` / 中 `smpl-only` / 右 `joint-smpl`），上传外链并将链接登记在 `results/media/links.md`。
+   - 复用 `prepare_bones_seed.py` 的 `FeasibilityFilter`（`elevated_support`、`ground_penetration`、`floating_feet`）与名称过滤表，剔除依赖障碍物/地形/极端非平地翻滚的片段。
+   - 按 clip ID 对齐 LAFAN1 的 G1 重定向轨迹与 SMPL 人体姿态，核验时长误差 ≤ 1 帧并统一重采样到 50 Hz，保存为 `datasets/lafan1-eval-paired/`（含 `smpl_frames.npy` float16 `(T, 76)` 与全部 G1 `.npy`），并导出透明筛选清单 `results/sim/lafan_filter_manifest.csv`。
+
+2. **Sim-Exp 1（主实验：参考 SuperMimic 论文 Fig. 3(a)，筛选后的 BONES-SEED (ID) + LAFAN1 (OOD) 双基准）**
+   - **不再使用 91 条 `bones-seed-cci-smoke` 作为正式实验数据集**，统一改用 **SuperMimic 论文 Fig. 3(a) 协议**（直接调用已合入的 `scripts/eval/fig3a/evaluate.py` 与 `scripts/eval/fig3a/summarize.py`）：
+     - **In-Domain（筛选后的全量 BONES-SEED，129,484 条配对轨迹）**：CCI 已跑完 `imitate_sonic`（20k/40k/70k 的 G1 与 SMPL 入口）和公开 GEAR-SONIC（`sonic-g1`、`sonic-smpl`），汇总结果已提交在 `results/fig3a/`，可直接并入最终对比表。
+     - **Out-of-Domain（筛选后的未见 LAFAN1 配对集，`datasets/lafan1-eval-paired/`）**：使用 `scripts/eval/fig3a/evaluate.py` 运行全部 4 个策略入口：
+       1. `imitate-sonic-g1`（`checkpoints/imitate_sonic/step_70000`）
+       2. `imitate-sonic-smpl`（`checkpoints/imitate_sonic/step_70000`）
+       3. `sonic-g1`（公开 GEAR-SONIC ONNX）
+       4. `sonic-smpl`（公开 GEAR-SONIC ONNX）
+     - 统一输出：`results/sim/exp1_fig3a_lafan_summary.csv`、`results/sim/exp1_fig3a_lafan_summary.json`、`results/sim/exp1_fig3a_lafan_per_clip.csv`（以及按 LAFAN1 动作大类拆分的 `results/sim/exp1_fig3a_lafan_category.csv`），与 `results/fig3a/` 的 BONES-SEED (ID) 汇总合并生成 `results/sim/exp1_fig3a_id_ood_summary.json`。
+
+3. **Sim-Exp 2（世界模型保真度与吞吐基准：筛选后的 BONES-SEED (ID) vs. 筛选后的 LAFAN1 (OOD)）**
+   - **同样去掉 `bones-seed-cci-smoke`，改为在筛选后的 BONES-SEED（ID）与筛选后的 LAFAN1（OOD）上对比评测** `checkpoints/imitate_sonic/step_70000`（`sim_ctx_dim=36`）的 `WorldModel.dynamics`：
+     - **开环推演误差曲线（$H=1 \dots 32$ 步）**：分别从筛选后的 BONES-SEED 与筛选后的 LAFAN1 随机采样 256 个起始状态（固定种子 `seed=0`），在相同动作序列下对比 `WorldModel.dynamics` 与 MuJoCo 真实步进的 `root_pos_rmse_m`、`root_ori_err_rad`、`joint_pos_rmse_rad`、`joint_vel_rmse_rads`，输出 `results/sim/exp2_wm_horizon.csv`（含 `domain` 列区分 `bones_seed_id` 与 `lafan1_ood`）；
+     - **速度吞吐基准**：在 `num_envs ∈ [64, 128, 256, 512, 1024, 2048, 4096]` 下对比 World Model rollout 与 MuJoCo 步进吞吐量（steps/s）及加速比，输出 `results/sim/exp2_throughput.csv`。
+   - *(提示：若本地机器未存放完整的 129k `bones-seed-paired`，可在 CCI 节点跑 BONES-SEED ID 侧的 Exp 2，或在本地由筛选后的 BONES-SEED 评测切片运行并在 `exp2_meta.json` 中注明样本量。)*
+
+4. **Sim-Exp 3（联合训练 Loss 设计消融评测——基于 `rl-project-joint-bc` `SonicAuxLoss`）**
+   - **说明**：已取消原“不重训仅部署改 DR/环境参数”的无效消融，改为严谨的**联合训练 Loss 设计消融评测**。
+   - 对王人杰/武瑞鑫在 `rl-project-joint-bc` 上以相同步数预算重训产出的各消融 checkpoint（① Full `SonicAuxLoss`、② w/o `reencoded_smpl_g1_latent`、③ Latent-only w/o `kin_decoder`、④ `sonic_detach_anchor=True`、⑤ No Alignment / Legacy Post-`tanh` BC），**统一使用 `scripts/eval/fig3a/evaluate.py`** 分别评测每个消融权重的 `imitate-sonic-g1` 与 `imitate-sonic-smpl` 入口（覆盖筛选后的 BONES-SEED ID 与筛选后的 LAFAN1 OOD）。
+   - 汇总输出：`results/sim/exp3_loss_ablation.csv` 与 `results/sim/exp3_loss_ablation.json`（每行记录 `ablation_name`、`step`、`domain`、`policy`、`mean_normalized_return`、`frame_weighted_normalized_return`、`failed_clips`、`total_clips`）。
 
 #### B.3 完整测试与验收清单（提交前必跑）
 
@@ -322,18 +331,14 @@ ls -lh datasets/bones-seed-cci-smoke checkpoints/
 # 1. 环境与单元测试验收
 uv run --no-sync pytest -q
 
-# 2. 权重与测试集冒烟加载验证（验证代码能正常跑通无头仿真）
-uv run --no-sync -m supermimic.scripts.play SuperMimic-GenCoord-G1 \
-  --checkpoint-dir checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-27_19-49-34/step_60000 \
-  --motion-file datasets/bones-seed-cci-smoke \
-  --initial-task smpl --viewer headless --num-steps 200
+# 2. Fig. 3(a) 套件冒烟验证（用 LAFAN1 前 4 条快速验证 imitate_sonic + SONIC 四个入口）
+MOTION_FILE=datasets/lafan1-eval-paired \
+IMITATE_SONIC_CHECKPOINT=checkpoints/imitate_sonic/step_70000 \
+SONIC_ONNX_DIR="$HOME/reprod/SONIC/GR00T-WholeBodyControl/gear_sonic_deploy/policy/release" \
+NUM_ENVS=4 CLIP_LIMIT=4 \
+bash scripts/eval/fig3a/run_fig3a.sh /tmp/fig3a-lafan-smoke
 
-# 3. LAFAN1 打包质量抽检（打包完必做！在 Viser 目视核对至少 2 条片段的 G1 与 SMPL 朝向/左右/高度一致）
-uv run --no-sync -m supermimic.scripts.play_acp_smpl --viewer viser \
-  --checkpoint-dir checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-27_19-49-34/step_60000 \
-  --motion-file datasets/lafan1-eval-paired --port 8080
-
-# 4. 校验所有产出的 CSV/JSON 完整、非空且无 NaN
+# 3. 校验所有产出的 CSV/JSON 完整、非空且无 NaN
 uv run --no-sync python -c "
 import json, pandas as pd
 from pathlib import Path
@@ -341,32 +346,30 @@ for csv_path in sorted(Path('results/sim').glob('*.csv')):
     df = pd.read_csv(csv_path)
     assert len(df) > 0, f'Empty: {csv_path}'
     print(f'[OK] {csv_path}: rows={len(df)}, cols={list(df.columns)[:6]}')
-summary = Path('results/sim/exp1_summary.json')
-if summary.exists():
-    print('[OK] exp1_summary.json keys:', list(json.loads(summary.read_text()).keys()))
+for jp in sorted(Path('results/sim').glob('*.json')):
+    print(f'[OK] {jp}: keys={list(json.loads(jp.read_text()).keys())[:6]}')
 "
 ```
 
 #### B.4 完整提交与合入 `rl-project` 指引
 
 ```bash
-# 1. 检查状态：确认 datasets/、checkpoints/、*.mp4 没有被追踪！
+# 1. 检查状态：确认 datasets/、checkpoints/、*.npz、*.mp4 没有被追踪！
 git status
 
 # 2. 仅添加脚本与结构化 CSV/JSON 结果
-git add scripts/eval/ results/sim/ results/media/links.md
-git diff --cached --stat   # 确认没有超大文件
+git add scripts/eval/ results/sim/
+git diff --cached --stat
 
 # 3. 提交并推送至专属分支 rl-project-sim-eval
-git commit -m "feat(sim-eval): add LAFAN1 filter and Exp1-3 simulation evaluation results"
+git commit -m "feat(sim-eval): update Exp1 Fig3(a) LAFAN1, Exp2 BONES-SEED/LAFAN1 WM, and Exp3 loss ablation"
 git push -u origin rl-project-sim-eval
 
 # 4. 发起 PR 合入 rl-project（便于报告组立刻拉取最新 results/sim/！）
 gh pr create --base rl-project --head rl-project-sim-eval \
-  --title "Add LAFAN1 OOD filtering and Exp1-3 simulation evaluation results" \
-  --body "Adds reproducible evaluation scripts in scripts/eval/ and verified CSV/JSON outputs in results/sim/."
+  --title "Update Exp1-3 simulation results (Fig 3a ID/OOD, WM fidelity, loss ablation)" \
+  --body "Updates Exp1 to Fig 3(a) protocol on filtered BONES-SEED + LAFAN1, Exp2 to filtered BONES-SEED + LAFAN1, and Exp3 to joint-training SonicAuxLoss ablation."
 ```
-*(若希望把筛选好的 `datasets/lafan1-eval-paired/` 共享给队友复现，请打包为 `lafan1-eval-paired.tar.gz` 发给王人杰上传到 GitHub Release，切勿直接 `git add` 进仓库。)*
 
 #### B.5 给 AI Agent 的 Prompt 模板
 
@@ -374,39 +377,39 @@ gh pr create --base rl-project --head rl-project-sim-eval \
 > ```text
 > 请阅读 TEAM_GUIDE.md 第 0 节与角色 B 的 Sim-Exp 0，核对 src/supermimic/scripts/prepare_bones_seed.py 和 src/supermimic/tasks/smpl.py，确认当前在 rl-project-sim-eval 分支。
 > 原始 LAFAN1 的 G1 数据位于 <填入 G1 路径>，SMPL 数据位于 <填入 SMPL 路径>。
-> 请在 scripts/eval/ 下新建 prepare_lafan_eval.py（不要破坏 prepare_bones_seed.py）：
+> 请在 scripts/eval/ 下维护 prepare_lafan_eval.py（不要破坏 prepare_bones_seed.py）：
 > 1. 按 clip ID 配对 G1 与 SMPL 文件，校验源帧率与时长误差 ≤ 1 帧并重采样到 50 Hz；
-> 2. 复用 prepare_bones_seed.py 中的 FeasibilityFilter（elevated_support / ground_penetration / floating_feet）并支持可配置名称过滤表（过滤非平地障碍物/极端翻滚片段）；
-> 3. 严格核验 SMPL Z-up、rest pose 去除与骨盆局部关节变换，按 read_packed_smpl_frames 规范输出到 datasets/lafan1-eval-paired/（smpl_frames.npy float16 (T,76) + G1 各 .npy + motion_ends.npy + motion_names.json + joint_names.json）；
-> 4. 输出 results/sim/lafan_filter_manifest.csv 并打印筛选统计；最后用 play_acp_smpl 对前 2 条保留片段做冒烟加载验证。
+> 2. 复用 prepare_bones_seed.py 中的 FeasibilityFilter（elevated_support / ground_penetration / floating_feet）并支持可配置名称过滤表；
+> 3. 严格核验 SMPL Z-up、rest pose 去除与骨盆局部关节变换，按 read_packed_smpl_frames 规范输出到 datasets/lafan1-eval-paired/；
+> 4. 输出 results/sim/lafan_filter_manifest.csv 并打印筛选统计；打包完成后用 scripts/eval/fig3a/evaluate.py 对前 4 条做冒烟验证。
 > ```
 
-> **Prompt B1（Exp 1：未见 LAFAN1 + Smoke 91 跨模型批量评测）**
+> **Prompt B1（Exp 1：按 SuperMimic 论文 Fig. 3(a) 协议评测筛选后的 LAFAN1 并与 BONES-SEED 汇总）**
 > ```text
-> 请阅读 TEAM_GUIDE.md 第 0 节、角色 B 的 Sim-Exp 1，以及 play_acp_smpl.py、cci_replay.py 和 tracking_reward.py，确认当前在 rl-project-sim-eval 分支。
-> 请在 scripts/eval/ 下新建 eval_motion_tracking.py（不修改核心源码）：
-> 1. 支持 --checkpoint-dir、--encoder {motion,smpl}、--label、--dataset-tag {lafan,smoke}、--motion-file、--smpl-ori-mode {3d,yaw}；
-> 2. 自动检测 world_model.pt 的 sim_ctx_dim（33 维时在创建环境前移除 body_mass 事件，36 维保留）；
-> 3. 严格复用 CCI 对齐回放设置（5 ms 物理步、50 Hz 控制、无逐帧观测噪声、action_noise=0、连续 10 帧历史、固定编码器偏置补偿、回放力矩限幅），无头跑完全部片段；
-> 4. 统计 completion、survived_steps、total_steps、norm_length、global_mpbpe_mm、local_mpbpe_mm、body_ori_err_rad、mpjae_rad、mean_tracking_reward 及动作类别分组，输出 results/sim/exp1_<dataset_tag>_per_clip.csv、results/sim/exp1_summary.json 和 results/sim/exp1_category_breakdown.csv。
-> 先用 3 条片段冒烟测试，再跑全量并执行 B.3 校验脚本。
+> 请阅读 TEAM_GUIDE.md 角色 B 的 Sim-Exp 1、scripts/eval/fig3a/README.md 与 results/fig3a/ 中已有的全量 129,484 条 BONES-SEED 汇总文件，确认当前在 rl-project-sim-eval 分支且已 merge 最新 origin/rl-project。
+> 1. 直接使用 scripts/eval/fig3a/evaluate.py 与 scripts/eval/fig3a/summarize.py（严格保持 Fig. 3(a) 协议，不要改写物理或奖励归一化逻辑），在 datasets/lafan1-eval-paired/ 上评测 4 个入口：
+>    - imitate-sonic-g1 & imitate-sonic-smpl（checkpoints/imitate_sonic/step_70000）
+>    - sonic-g1 & sonic-smpl（公开 GEAR-SONIC ONNX 目录 <填入路径>）
+> 2. 导出 LAFAN1 汇总 results/sim/exp1_fig3a_lafan_summary.csv / .json、逐条明细 results/sim/exp1_fig3a_lafan_per_clip.csv 及按动作类别拆分 results/sim/exp1_fig3a_lafan_category.csv；
+> 3. 结合 results/fig3a/imitate_sonic_bones_seed_summary.csv 与 sonic_public_bones_seed_summary.csv，合并生成 ID（筛选后 BONES-SEED）+ OOD（筛选后 LAFAN1）统一总表 results/sim/exp1_fig3a_id_ood_summary.json（不再包含 91 条 smoke 基准）。
 > ```
 
-> **Prompt B2（Exp 2：未见 LAFAN1 世界模型 1–32 步开环误差 & 吞吐基准）**
+> **Prompt B2（Exp 2：在筛选后的 BONES-SEED (ID) 与 LAFAN1 (OOD) 上评测世界模型 1–32 步开环误差与吞吐）**
 > ```text
 > 请阅读 TEAM_GUIDE.md 角色 B 的 Sim-Exp 2，以及 models.py、wm_learner.py、representations.py 和 benchmark.py，确认当前在 rl-project-sim-eval 分支。
-> 请在 scripts/eval/ 下新建两个自动兼容 33/36 维 sim_ctx_dim 的脚本：
-> 1. eval_wm_horizon.py：加载本地 --checkpoint-dir 与 --motion-file（分别跑 datasets/lafan1-eval-paired 与 datasets/bones-seed-cci-smoke 对比 OOD vs. ID），随机采样 256 个起始状态，对比 MuJoCo 与 WorldModel.dynamics 推演 H=1..32 步的 root_pos_rmse_m、root_ori_err_rad、joint_pos_rmse_rad、joint_vel_rmse_rads，输出 results/sim/exp2_wm_horizon.csv；
-> 2. eval_throughput.py：参考 benchmark.py 改为加载本地 --checkpoint-dir 和 --motion-file（免 W&B 联网），测 num_envs ∈ [64, 128, 256, 512, 1024, 2048, 4096] 的 World Model vs. MuJoCo 吞吐与加速比，输出 results/sim/exp2_throughput.csv。
+> 请更新或编写 scripts/eval/eval_wm_horizon.py 与 scripts/eval/eval_throughput.py，使用 checkpoints/imitate_sonic/step_70000（sim_ctx_dim=36）：
+> 1. eval_wm_horizon.py：分别在筛选后的 BONES-SEED（<填入路径，如 /mnt/aoss/supermimic/datasets/bones-seed-paired>）与 datasets/lafan1-eval-paired 上随机采样 256 个起始状态（seed=0），在相同策略动作序列下对比 MuJoCo 与 WorldModel.dynamics 推演 H=1..32 步的 root_pos_rmse_m、root_ori_err_rad、joint_pos_rmse_rad、joint_vel_rmse_rads，输出 results/sim/exp2_wm_horizon.csv（domain 列标记 bones_seed_id / lafan1_ood，完全移除 smoke）；
+> 2. eval_throughput.py：在 num_envs ∈ [64, 128, 256, 512, 1024, 2048, 4096] 下测 World Model vs. MuJoCo 步进吞吐与加速比，输出 results/sim/exp2_throughput.csv。
 > ```
 
-> **Prompt B3（Exp 3：SONIC MuJoCo Sim-to-Sim 动力学对齐消融）**
+> **Prompt B3（Exp 3：按 Fig. 3(a) 协议批量评测 `SonicAuxLoss` 联合训练 Loss 消融权重）**
 > ```text
-> 请阅读 TEAM_GUIDE.md 角色 B 的 Sim-Exp 3，以及 sonic_pose_sim.py、g1_teleop_policy.py 和 deploy_pico.py，确认当前在 rl-project-sim-eval 分支。
-> 在不破坏原代码默认行为的前提下，在 scripts/eval/ 下编写无头消融脚本 eval_sim2sim_ablation.py：
-> 1. 选取 10 条代表性片段（含 dancing_routine_1_003__A082_M、body_check_001__A361 及 LAFAN1 步行/转身片段）；
-> 2. 对比 Full aligned、w/o inertia & ankle comp、w/o 0.25s handoff ramp、action_noise=0.05（及未对齐 hip_pitch PD 权重，如有）；
-> 3. 输出 results/sim/exp3_sim2sim_ablation.csv、results/sim/exp3_timeseries_dancing.csv 与完整配置下的 29 关节轨迹 results/sim/sim_replay_dancing.csv。
+> 请阅读 TEAM_GUIDE.md 角色 B 的 Sim-Exp 3 与 scripts/eval/fig3a/evaluate.py，确认当前在 rl-project-sim-eval 分支。
+> 联合训练 Loss 消融各变体的 checkpoint 目录如下：<填入 full / wo_cycle / latent_only / detach_anchor / no_align 等目录及训练步数>。
+> 请在 scripts/eval/ 下新建 eval_loss_ablation.py：
+> 1. 调用 scripts/eval/fig3a/evaluate.py 对每个消融 checkpoint 的 imitate-sonic-g1 与 imitate-sonic-smpl 入口，分别在筛选后的 BONES-SEED（ID）与 datasets/lafan1-eval-paired（OOD）上运行统一 Fig. 3(a) 评测；
+> 2. 汇总输出 results/sim/exp3_loss_ablation.csv 与 results/sim/exp3_loss_ablation.json（包含 ablation_name、step、domain、policy、mean_normalized_return、frame_weighted_normalized_return、failed_clips、total_clips）；
+> 3. 检查全部数值有限且无 NaN。
 > ```
 
 ---
@@ -419,7 +422,7 @@ gh pr create --base rl-project --head rl-project-sim-eval \
 #### C.1 完整下载与环境准备（含拉取上游最新实验数据）
 
 ```bash
-# 1. 克隆私有仓库并切到报告组专属分支 rl-project-report（无需克隆 mjlab_research，也无需下载 440 MB 权重！）
+# 1. 克隆私有仓库并切到报告组专属分支 rl-project-report（无需克隆 mjlab_research，也无需下载大权重！）
 git clone https://github.com/RJW2023/supermimic.git
 cd supermimic
 git fetch origin
@@ -430,20 +433,24 @@ python3 -m venv .venv-report
 source .venv-report/bin/activate
 pip install matplotlib pandas numpy seaborn
 
-# 3. 每次训练组或仿真组把新数据合入 rl-project 后，用以下两行拉取最新 results/ 与最新方法源码：
+# 3. 每次训练组或仿真组把新数据合入 rl-project 后，拉取最新 results/ 与源码：
 git fetch origin
 git merge origin/rl-project
 ```
-*(若需要查看仿真/真机对比视频以截取论文关键帧，从 `results/media/links.md` 获取链接下载即可，不要把 `.mp4` 放进仓库。)*
+*(演示视频链接登记在 `results/media/links.md`，不要把 `.mp4` 放进仓库。)*
 
 #### C.2 双人分工与推荐报告结构（防冲突拆分）
 
 - **成员 C1（例如李承坤）负责文件**：`report/main.tex`、`report/sections/intro.tex`、`report/sections/related.tex`、`report/sections/method.tex`、`report/figures/fig1_architecture.*`、`report/figures/fig2_state_machine.*`
-  - 覆盖：Abstract、Introduction（**严格按第 0.2 节主线推进：复现 SuperMimic → 原工作仅支持 G1 关节 encoder 与 0.9 s 前瞻导致无法直接遥操 → 新增 0.18 s 因果 SMPL encoder 消除在线 IK + SONIC 多路 BC 双编码器联合训练 → 未见 LAFAN1 泛化与真机 PICO 遥操验证**）、Related Work、RL Problem Formulation（93 维观测 / 10 帧历史 / Bryson's Rule 8 步 WM / 32 步 BPTT + 生存掩码 + GAE Critic / ReturnSampler RSI）、Methodology（配对数据 + LAFAN1 OOD 筛选协议 + **SONIC 多路 BC 双编码器联合框架** + SONIC DR & 3D 根朝向 + PICO 状态机 & TensorRT）。
+  - 覆盖：Abstract、Introduction（**严格按第 0.2 节主线推进：复现 SuperMimic → 原工作仅支持 G1 关节 encoder 与 0.9 s 前瞻导致无法直接遥操 → 新增 0.18 s 因果 SMPL encoder 消除在线 IK + `SonicAuxLoss` 三路对齐双编码器联合训练 → Fig. 3(a) BONES-SEED/LAFAN1 评测、Loss 消融与 G1 真机 PICO 遥操验证**）、Related Work、RL Problem Formulation（93 维观测 / 10 帧历史 / Bryson's Rule 8 步 WM / 32 步 BPTT + 生存掩码 + GAE Critic / ReturnSampler RSI）、Methodology（配对数据 + LAFAN1 筛选协议 + **`SonicAuxLoss` 三路损失公式：`g1_recon` / `g1_smpl_latent` / `reencoded_smpl_g1_latent` 及 `detach_anchor` 机制** + SONIC DR & 3D 根朝向 + PICO 状态机 & TensorRT）。
 - **成员 C2（例如王梓鹏）负责文件**：`scripts/eval/plot_report_figures.py`、`report/sections/experiments.tex`、`report/sections/limitations.tex`、`report/sections/contributions.tex`、`report/tables/*.tex`
-  - 覆盖：自动化读取 `results/` 生成全部论文级矢量图（PDF）与 LaTeX 表格（Table 2 主表 OOD LAFAN1 + ID Smoke、Fig. 3 动作类别柱状图、Fig. 4 训练曲线 + ID/OOD 世界模型开环误差 + 吞吐加速比、Table 3 & Fig. 5 Sim-to-Sim 消融、Table 4 & Fig. 6 真机 TRT 延迟与 Sim-vs-Real 波形）、Failure Cases & Negative Findings 深度剖析、Limitations & Future Work、5 人贡献表与支撑材料链接核验。
-
-*(两人可根据习惯互换，只需坚持“不同时改同一个 `.tex` 文件”原则，并在贡献表中如实写明即可。)*
+  - 覆盖：自动化读取 `results/fig3a/`、`results/training/`、`results/sim/`、`results/real_deploy/` 生成全部论文级矢量图（PDF）与 LaTeX 表格：
+    - **Table 1**：原版 G1 `motion` encoder vs. 新增 `smpl` encoder vs. 公开 GEAR-SONIC 输入/视界/架构对比表
+    - **Table 2 & Fig. 3（Exp 1 — Fig. 3(a) 主实验）**：`imitate_sonic`（G1 & SMPL）vs. 公开 GEAR-SONIC（G1 & SMPL）在**筛选后全量 BONES-SEED（ID，129,484 条）**与**未见 LAFAN1（OOD）**上的归一化回报与失败数对比 + `imitate_sonic` 20k/40k/70k 演进曲线 + LAFAN1 动作类别拆解图
+    - **Fig. 4（Exp 2 — 世界模型分析）**：(a) W&B 训练曲线；(b) 世界模型 $H=1 \dots 32$ 步在筛选后 BONES-SEED（ID）vs. LAFAN1（OOD）上的开环累积误差曲线；(c) World Model vs. MuJoCo 吞吐加速比
+    - **Table 3 & Fig. 5（Exp 3 — 联合训练 Loss 设计消融）**：Full `SonicAuxLoss` vs. w/o Cycle vs. Latent-only vs. Unidirectional Anchor vs. No Alignment / Legacy BC 的定量消融表与对比图
+    - **Table 4 & Fig. 6（真机实验）**：Jetson Orin PyTorch vs. TensorRT 延迟分布（对比 20 ms 红线）+ 关键关节 `cmd_q` vs. `q` / `upright` / `effort_scale_min` 波形图与实拍序列帧
+    - **Failure Analysis & Negative Findings、Limitations & Future Work、5 人 Individual Contributions 表与支撑材料链接核验**。
 
 #### C.3 完整测试与质量验收清单（提交前必跑）
 
@@ -461,11 +468,11 @@ cp main.pdf final_report.pdf
 cd ..
 
 # 3. 交叉核验检查清单（人工 + Prompt C3 必核）：
-#   [ ] 正文/表格中每一个指标数字与 results/{training,sim,real_deploy}/ 中 CSV/JSON 100% 一致
-#   [ ] Method 中的多路 BC 公式与 rl-project 最终合并代码及 results/training/runs_meta.json 完全一致
-#   [ ] LAFAN1 筛选前后条数与 results/sim/lafan_filter_manifest.csv 一致
+#   [ ] 正文/表格中每一个指标数字与 results/{fig3a,training,sim,real_deploy}/ 中 CSV/JSON 100% 一致
+#   [ ] Method 中的 SonicAuxLoss 公式与 rl-project-joint-bc (1a560bf) 真实代码完全一致
+#   [ ] 报告中不包含 91 条 smoke 基准或无重训 DR 消融，全部基于筛选后 BONES-SEED + LAFAN1 与重训 Loss 消融
 #   [ ] 包含负面结果/失败案例深度分析、Limitations、5 人 Individual Contributions 表
-#   [ ] 报告内附带的所有 GitHub / Demo 视频外部链接在无痕浏览器中已实测可正常打开
+#   [ ] 报告内附带的所有 GitHub / Demo 视频外部链接已实测可正常打开
 ```
 
 #### C.4 完整提交、双人防冲突与合入 `rl-project` 指引
@@ -474,16 +481,16 @@ cd ..
 # 1. 清理 LaTeX 临时构建产物，防止污染仓库
 rm -f report/*.aux report/*.log report/*.out report/*.fls report/*.fdb_latexmk report/*.bbl report/*.blg report/*.synctex.gz report/*.toc
 
-# 2. 检查状态（仅应包含 .tex / .bib / figures/*.pdf / tables/*.tex / final_report.pdf / plot_report_figures.py）
+# 2. 检查状态
 git status
 
 # 3. 双人防冲突：提交推送前务必先拉取同伴最新提交！
 git add report/ scripts/eval/plot_report_figures.py
-git commit -m "docs(report): update method section and auto-generated Exp1-5 figures"
+git commit -m "docs(report): update method, Fig 3(a) ID/OOD results, and loss ablation figures"
 git pull --rebase origin rl-project-report
 git push -u origin rl-project-report
 
-# 4. 终稿完成后发起 PR 合入 rl-project（12.6 前合并并打最终交付 Tag）
+# 4. 终稿完成后发起 PR 合入 rl-project
 gh pr create --base rl-project --head rl-project-report \
   --title "Finalize RL course project report and figures" \
   --body "Includes verified LaTeX source, vector figures, auto-generated tables, and final_report.pdf."
@@ -494,44 +501,46 @@ gh pr create --base rl-project --head rl-project-report \
 > **Prompt C1（按 Motivation 主线与合并源码起草 Introduction & Method LaTeX）**
 > ```text
 > 请阅读 TEAM_GUIDE.md 全文（重点严格遵循第 0.2 节的 Motivation 推进主线），确认当前处于 rl-project-report 分支（且已 merge 最新 origin/rl-project），核对以下真实源码：
-> models.py, wm_learner.py, policy_learner.py, tracking_reward.py, smpl.py, representations.py, env_cfgs.py, sim_context.py, g1_teleop_policy.py, trt_runtime.py，以及 results/training/runs_meta.json（若已存在）。
+> models.py（含 MultiEncoderAE 与 SonicAuxLoss）, wm_learner.py, policy_learner.py, supermimic_runner.py, tracking_reward.py, smpl.py, representations.py, env_cfgs.py, sim_context.py, g1_teleop_policy.py, trt_runtime.py，以及 results/training/runs_meta.json。
 > 请在 report/sections/ 下分别起草 intro.tex 与 method.tex（英文学术会议风格）：
-> 1. intro.tex 必须按“主线：复现 SuperMimic（可微世界模型高效全身跟踪）→ 原工作痛点（仅支持 G1 关节 encoder，强依赖在线 IK 重定向且需 0.9 s 非因果前瞻，无法直接做实时遥操）→ 核心改进（新增面向实时 PICO 遥操的 0.18 s 因果 SMPL encoder + SONIC 多路 BC 双编码器联合训练）→ 验证闭环（未见 LAFAN1 零样本泛化 + SONIC MuJoCo 消融 + G1 真机部署）”四段递进展开，并给出清晰贡献点列表；
-> 2. method.tex 包含：(a) Problem Formulation & Differentiable World Model MBRL（严格写出 93 维本体观测、10 帧历史、8 步 Bryson's Rule WM 损失、32 步 BPTT + 生存掩码 + GAE Critic 公式）；(b) Unified Dual-Encoder Architecture with SONIC Multi-Way BC Alignment（对比原版 G1 motion 0.9s stride=5 与新增 SMPL 0.18s stride=1 + 完整 3D 根朝向，严格依据最终合并代码与 runs_meta.json 写出多路 BC 损失；若联合代码尚未合入则标出 TODO，严禁臆造公式）；(c) SONIC DR, Real-Time PICO Teleoperation & Sim-to-Real Alignment。
+> 1. intro.tex 必须按“主线：复现 SuperMimic（可微世界模型高效全身跟踪）→ 原工作痛点（仅支持 G1 关节 encoder，强依赖在线 IK 重定向且需 0.9 s 非因果前瞻，无法直接做实时遥操）→ 核心改进（新增面向实时 PICO 遥操的 0.18 s 因果 SMPL encoder + SonicAuxLoss 三路对齐双编码器联合训练）→ 验证闭环（Fig. 3(a) BONES-SEED/LAFAN1 评测 + 世界模型分析 + Loss 消融 + G1 真机部署）”四段递进展开；
+> 2. method.tex 包含：(a) Problem Formulation & Differentiable World Model MBRL（93 维观测、10 帧历史、8 步 Bryson's Rule WM 损失、32 步 BPTT + 生存掩码 + GAE Critic）；(b) Unified Dual-Encoder Architecture with SonicAuxLoss（对比原版 G1 motion 0.9s stride=5 与新增 SMPL 0.18s stride=1 + 完整 3D 根朝向，严格写出 g1_recon、g1_smpl_latent、reencoded_smpl_g1_latent 三项公式及 detach_anchor 双向/单向梯度机制）；(c) SONIC DR, Real-Time PICO Teleoperation & Sim-to-Real Alignment。
 > ```
 
 > **Prompt C2（一键读取 `results/` 生成论文级矢量图与 LaTeX 表格）**
 > ```text
-> 请阅读 TEAM_GUIDE.md 角色 C 的图表清单，检查 results/training/、results/sim/ 和 results/real_deploy/ 下现有的全部 CSV/JSON。
+> 请阅读 TEAM_GUIDE.md 角色 C 的图表清单，检查 results/fig3a/、results/training/、results/sim/ 和 results/real_deploy/ 下现有的全部 CSV/JSON。
 > 请在 scripts/eval/plot_report_figures.py 编写可重复执行的 Matplotlib 绘图与建表脚本：
-> 1. 使用色盲友好学术配色与统一字号，同时导出 300 DPI PNG 与矢量 PDF 到 report/figures/，导出 LaTeX 表格到 report/tables/；
-> 2. 自动生成：table2_main_results.tex（未见 LAFAN1 OOD + Smoke ID 双基准）、fig3_lafan_category_breakdown.pdf、fig4_wm_and_training.pdf、table3_sim2sim_ablation.tex、fig5_sim2sim_upright.pdf、table4_trt_latency.tex、fig6_sim_vs_real.pdf；若某项 CSV 暂未就绪则打印清晰提示并跳过，待数据合入后重跑自动补齐；
-> 3. 严禁硬编码或捏造任何数字，全部从 CSV/JSON 读取并运行测试确认零报错。
+> 1. 使用色盲友好学术配色与统一字号，导出 300 DPI PNG 与矢量 PDF 到 report/figures/，导出 LaTeX 表格到 report/tables/；
+> 2. 自动生成：
+>    - table2_fig3a_main.tex & fig3_fig3a_id_ood.pdf（基于 results/fig3a/ 全量 BONES-SEED 与 results/sim/exp1_fig3a_lafan*，对比 imitate_sonic G1/SMPL 与公开 SONIC G1/SMPL，附 20k/40k/70k 曲线及 LAFAN1 动作类别拆解）
+>    - fig4_wm_and_training.pdf（W&B 训练曲线 + 筛选后 BONES-SEED(ID) vs. LAFAN1(OOD) 世界模型 1–32 步开环误差 + 吞吐加速比）
+>    - table3_loss_ablation.tex & fig5_loss_ablation.pdf（基于 results/sim/exp3_loss_ablation.csv 的 SonicAuxLoss 消融）
+>    - table4_trt_latency.tex & fig6_real_deploy.pdf（基于 results/real_deploy/ 的真机 TRT 延迟与关键关节波形）
+>    若某项 CSV 暂未就绪则打印明确提示并跳过，待数据合入后重跑自动补齐；严禁硬编码或捏造数字。
 > ```
 
 > **Prompt C3（提交前对照课程 Rubric 审稿质检 + 答辩题库）**
 > ```text
 > 请扮演严格的 RL 课程教授，对照 5 项评分标准（Problem formulation / Technical depth / Rigorous evaluation / Report & supporting materials / Individual understanding）通读 report/ 全文，并交叉核对 results/ 下所有原始 CSV/JSON：
 > 1. 列出所有公式符号前后不一致、正文数字与 CSV 不匹配、LAFAN1 筛选说明遗漏或结论缺少数据支撑的问题；
-> 2. 检查是否包含负面结果与局限性分析、5 人贡献表与可访问的代码/视频链接；
-> 3. 输出按优先级排序的修改清单，并针对 Week 13–14 现场答辩列出 10 个教授最可能向 5 位成员提出的深度 RL 问题及要点。
+> 2. 确认文中已彻底移除 91 条 smoke 基准与无重训 DR 消融，全部采用筛选后 BONES-SEED + LAFAN1 与真实重训的 Loss 消融；
+> 3. 检查是否包含负面结果与局限性分析、5 人贡献表与可访问的代码/视频链接；输出按优先级排序的修改清单，并针对 Week 13–14 现场答辩列出 10 个深度 RL 问题及要点。
 > ```
 
 ---
 
-## 3. 12.2 – 12.6 冲刺排期与 Week 13–14 答辩防坑
+## 3. 12.4 – 12.6 最后冲刺排期与 Week 13–14 答辩防坑
 
 | 日期 | 王人杰 & 武瑞鑫（`rl-project-joint-bc`） | 林家栋（`rl-project-sim-eval`） | 李承坤 & 王梓鹏（`rl-project-report`） |
 | :--- | :--- | :--- | :--- |
-| **12.2（今天）** | 邀请全员进私有仓；推进 SONIC 多路 BC 联合训练 | 完成下载与环境测试；完成 **Sim-Exp 0（LAFAN1 筛选配对）** 并 Viser 抽查对齐 | 克隆切分支 + 配绘图环境；确定模板，起草 Fig. 1/2 与 Section 1–2 |
-| **12.3** | 推进联合训练；开展真机 TRT 延迟与数据集回放并收集日志录像 | 用 Release `v1` 权重跑通 LAFAN1 + Smoke 的 Exp 1/2/3 并提首次 PR 合入 `rl-project` | 同步 `rl-project` 拿首批 CSV，跑通 `plot_report_figures.py` 自动出图 |
-| **12.4** | 发布 Release **`v2`** 联合权重；导出 W&B 曲线、真机日志分析与失败案例，PR 合入 `rl-project` | 同步 `rl-project` + 下载 `v2` 权重，**重跑 Exp 1/2/3 刷新终版 CSV** 并 PR 合入 | 同步终版数据一键重绘全部图表，完成 Section 3–6 完整初稿 |
-| **12.5** | 核验 `rl-project` 整洁度；剪辑并上传 2–3 分钟 Demo 视频 | 核对 LAFAN1 筛选清单与 Section 4 数值 | 全文审校、运行 Prompt C3 质检、LaTeX 编译检查并 PR 合入 `rl-project` |
+| **12.4（今天）** | 已发布 `imitate_sonic` 70k Release `v2` 并合入 `scripts/eval/fig3a/` + `results/fig3a/`；将 `rl-project-joint-bc`（`SonicAuxLoss`）PR 合入 `rl-project`；启动 Exp 3 Loss 消融重训与真机日志整理 | 同步最新 `rl-project` + 下载 Release `v2`；按 Fig. 3(a) 协议跑完 **Exp 1（筛选后 LAFAN1 OOD）** 并更新 **Exp 2（筛选后 BONES-SEED + LAFAN1）** | 同步 `rl-project`，基于 `1a560bf` 源码完成 Method 中 `SonicAuxLoss` 公式与 Intro 定稿；更新 `plot_report_figures.py` 对接 Fig. 3(a) 与新 Exp 1–3 |
+| **12.5** | 完成 Exp 3 Loss 消融权重产出与 W&B 曲线/真机汇总 PR 合入；剪辑上传 Demo 视频 | 对 Exp 3 各消融 checkpoint 跑完统一 Fig. 3(a) 评测并 PR 合入 `rl-project`；核对 Section 4 数值 | 拉取全部终版 CSV 一键重绘终版矢量图，完成全篇初稿、运行 Prompt C3 审稿质检与 LaTeX 终编 |
 | **12.6（DDL）** | 合并全部 PR，在 `rl-project` 打交付 Tag `rl-project-final` | 最终复核 | **提交 `report/final_report.pdf` 与所有外部链接** |
 
 ### Week 13–14 现场答辩全员必答 5 题（对应评分标准 5）
 1. SuperMimic 为什么能用可微世界模型一阶梯度（BPTT）训练，与无模型 PPO 的核心区别是什么？
-2. 为什么世界模型只推演 32 步（0.64 s），末端为何需要 Critic 自举与软终止生存掩码？在未见 LAFAN1 上误差如何随步长累积？
-3. SMPL encoder 与官方 G1 `motion` encoder 在输入（含 3D 根朝向）、时间窗口（`stride=1` 0.18 s vs. `stride=5` 0.9 s）和因果性上有何本质区别？
-4. 为什么双编码器联合训练采用 SONIC 风格的多路 BC 对齐，而不是分开训练或简单单向蒸馏？它如何提升未见 LAFAN1 的跨具身泛化？
-5. 在 Sim-to-Sim 和 Unitree G1 真机部署中，你观察到的最大动力学鸿沟或失败案例是什么，背后的物理/控制原因是什么？
+2. 为什么世界模型只推演 32 步（0.64 s），末端为何需要 Critic 自举与软终止生存掩码？它在筛选后的 BONES-SEED（ID）与未见 LAFAN1（OOD）上开环误差表现如何？
+3. 我们的 SMPL encoder 与原版 SuperMimic G1 `motion` encoder 在输入（含 3D 根朝向）、时间窗口（`stride=1` 0.18 s vs. `stride=5` 0.9 s）和因果性上有何本质区别？为什么这能消除在线 IK？
+4. 联合训练中 `SonicAuxLoss` 的三项损失（`g1_recon`、`g1_smpl_latent`、`reencoded_smpl_g1_latent`）和双向梯度（`detach_anchor=False`）各自起什么作用？Exp 3 消融结果说明了什么？
+5. 在 Fig. 3(a) 全量评测、未见 LAFAN1 泛化与 Unitree G1 真机部署中，你观察到的主要失败模式或性能差距是什么，背后的物理/算法原因是什么？
