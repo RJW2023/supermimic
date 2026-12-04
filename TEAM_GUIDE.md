@@ -91,10 +91,12 @@ flowchart LR
 
 | 实验模块 | 评测基准与数据 | 对比对象 | 核心指标与产出 |
 | :--- | :--- | :--- | :--- |
-| **Exp 1：主实验（参考 SuperMimic 论文 Fig. 3(a)）** | **In-Domain**：筛选后的全量 BONES-SEED（129,484 条配对轨迹，已落盘 `results/fig3a/`）<br>**Out-of-Domain**：训练未见的筛选 LAFAN1 配对集（`datasets/lafan1-eval-paired/`） | ① `imitate-sonic-g1`（70k，以及 BONES-SEED 上的 20k/40k/70k 演进）<br>② `imitate-sonic-smpl`（70k，及 20k/40k/70k）<br>③ 公开 `sonic-g1`（GEAR-SONIC ONNX）<br>④ 公开 `sonic-smpl`（GEAR-SONIC ONNX） | Fig. 3(a) 统一协议（首帧启动、50 Hz、`foot_friction=1.0`、零噪声/无 DR）：`mean_normalized_return`、`frame_weighted_normalized_return`、`mean_episode_reward`、`failed_clips / total_clips`（LAFAN1 可附按动作类别拆解） |
+| **Exp 1：主实验 / SOTA 横向对比（参考 SuperMimic 论文 Fig. 3(a)，零重训、纯推理）** | **In-Domain**：筛选后的全量 BONES-SEED（129,484 条配对轨迹，已落盘 `results/fig3a/`）<br>**Out-of-Domain**：训练未见的筛选 LAFAN1 配对集（`datasets/lafan1-eval-paired/`，仅需补跑推理） | **满收敛主模型 vs. 外部 SOTA 基线**：<br>① `imitate-sonic-g1`（70k，及 BONES-SEED 20k/40k/70k 演进）<br>② `imitate-sonic-smpl`（70k，及 20k/40k/70k）<br>③ 公开 `sonic-g1`（GEAR-SONIC ONNX）<br>④ 公开 `sonic-smpl`（GEAR-SONIC ONNX） | Fig. 3(a) 统一协议（首帧启动、50 Hz、`foot_friction=1.0`、零噪声/无 DR）：`mean_normalized_return`、`frame_weighted_normalized_return`、`mean_episode_reward`、`failed_clips / total_clips`（LAFAN1 可附按动作类别拆解） |
 | **Exp 2：世界模型保真度与吞吐基准** | **In-Domain**：筛选后的 BONES-SEED（抽样评估）<br>**Out-of-Domain**：筛选后的 LAFAN1 | `imitate_sonic` 70k 的 `WorldModel.dynamics`（`sim_ctx_dim=36`）vs. MuJoCo 真实步进 | ① $H=1 \dots 32$ 步开环累积误差（`root_pos_rmse_m`、`root_ori_err_rad`、`joint_pos_rmse_rad`、`joint_vel_rmse_rads`），对比 ID vs. OOD；<br>② 不同 `num_envs`（64–4096）下 World Model vs. MuJoCo 吞吐与加速比 |
-| **Exp 3：联合训练 Loss 设计消融（林家栋自训与评测，基于已合入的 `SonicAuxLoss`）** | **统一在 SenseCore 集群 1 张 H100（80GB HBM3）上**按相同步数预算重训 4 组，随后在 **筛选后的 BONES-SEED（ID）** 与 **筛选后的 LAFAN1（OOD）** 上按 Fig. 3(a) 协议评测 | 基于已合入 `rl-project` 的 `1a560bf` 代码做 4 组递进消融（均关闭旧版 `latent_bc_weight=0.0`）：<br>① **Full `SonicAuxLoss`**（`recon=0.01, latent=1.0, cycle=1.0`）<br>② **w/o Cycle**（`recon=0.01, latent=1.0, cycle=0.0`）<br>③ **Latent-Only**（`recon=0.0, latent=1.0, cycle=0.0`）<br>④ **No Alignment**（不加 BC，三项全 `0.0`） | **精度指标**：G1 与 SMPL 入口的 `mean_normalized_return`、`failed_clips`、各辅助损失收敛曲线；<br>**训练速度指标（1×H100 同硬件）**：`iter_per_s`（或 `ms_per_iter`）、`wall_clock_min`（达目标步数总耗时）、相对 ④ 的速度比 `speed_ratio`（及可选 `peak_vram_gib`），揭示精度 vs. 训练吞吐权衡 |
+| **Exp 3：联合训练 Loss 消融与 1×H100 速度基准（林家栋自训与评测，基于已合入的 `SonicAuxLoss`）** | **统一在 SenseCore 集群 1 张 H100（80GB HBM3）上**按**相同较短步数预算（如 10k–20k 步）**从头重训 4 组，随后在 **筛选后的 BONES-SEED（ID）** 与 **筛选后的 LAFAN1（OOD）** 上按 Fig. 3(a) 协议评测 | 基于已合入 `rl-project` 的 `1a560bf` 代码做 4 组控制变量递进消融（均关闭旧版 `latent_bc_weight=0.0`）：<br>① **Full `SonicAuxLoss`**（`recon=0.01, latent=1.0, cycle=1.0`）<br>② **w/o Cycle**（`recon=0.01, latent=1.0, cycle=0.0`）<br>③ **Latent-Only**（`recon=0.0, latent=1.0, cycle=0.0`）<br>④ **No Alignment**（不加 BC，三项全 `0.0`） | **精度指标**：G1 与 SMPL 入口的 `mean_normalized_return`、`failed_clips`、各辅助损失收敛曲线；<br>**训练速度指标（1×H100 同硬件）**：`iter_per_s`（或 `ms_per_iter`）、`wall_clock_min`（达目标步数总耗时）、相对 ④ 的速度比 `speed_ratio`（及可选 `peak_vram_gib`），揭示精度 vs. 训练吞吐权衡 |
 | **Exp 4（真机实验）：Unitree G1 29-DOF 部署与遥测分析** | 真实 29-DOF Unitree G1 + PICO VR | ① Jetson Orin：PyTorch vs. TensorRT + CUDA Graph<br>② 真机数据集回放（`replay` / `replay-g1`）与 PICO 实时遥操（含成功与典型失败日志） | `step_ms` 延迟分布（Mean/P50/P95/P99 vs. 20 ms 红线）、关键关节 `cmd_q` vs. `q`、`upright`、`effort_scale_min` 与失败案例诊断 |
+
+> **Exp 1 与 Exp 3 定位区分（互补、不重复）**：两者虽共享 Fig. 3(a) 评测协议与 BONES-SEED / LAFAN1 数据集，但回答的问题完全不同——**Exp 1** 零重训成本，聚焦**满收敛 70k 主模型 vs. 外部公开 GEAR-SONIC** 的 SOTA 横向对比（含 20k/40k/70k 演进）；**Exp 3** 在单卡 1×H100 上以**统一较短步数预算**重训 4 组变体，聚焦**内部 `SonicAuxLoss` 三项损失的边际精度收益与训练速度开销**。
 
 ### 0.6 给所有成员与 AI Agent 的全局红线
 
@@ -221,13 +223,13 @@ git add src/ tests/ scripts/eval/ results/training/ results/real_deploy/
 git diff --cached --stat
 
 # 4. 提交并推送至专属分支
-git commit -m "feat(joint-bc): merge SonicAuxLoss ablation curves and real G1 deploy summaries"
+git commit -m "feat(joint-bc): export imitate_sonic training curves and real G1 deploy summaries"
 git push -u origin rl-project-joint-bc
 
 # 5. 发起 PR 合入 rl-project（不要合入 main 或 smpl-encoder！）
 gh pr create --base rl-project --head rl-project-joint-bc \
-  --title "Merge SonicAuxLoss joint training, loss ablation, and real G1 results" \
-  --body "Includes SonicAuxLoss code, W&B curves, runs_meta.json, and real G1 telemetry summaries."
+  --title "Add imitate_sonic W&B training curves and real G1 deploy results" \
+  --body "Includes imitate_sonic W&B curves, runs_meta.json, and real G1 telemetry summaries."
 ```
 
 #### A.5 给 AI Agent 的 Prompt 模板
@@ -297,8 +299,8 @@ ls -lh checkpoints/imitate_sonic/step_70000 scripts/eval/fig3a results/fig3a
    - 复用 `prepare_bones_seed.py` 的 `FeasibilityFilter`（`elevated_support`、`ground_penetration`、`floating_feet`）与名称过滤表，剔除依赖障碍物/地形/极端非平地翻滚的片段。
    - 按 clip ID 对齐 LAFAN1 的 G1 重定向轨迹与 SMPL 人体姿态，核验时长误差 ≤ 1 帧并统一重采样到 50 Hz，保存为 `datasets/lafan1-eval-paired/`（含 `smpl_frames.npy` float16 `(T, 76)` 与全部 G1 `.npy`），并导出透明筛选清单 `results/sim/lafan_filter_manifest.csv`。
 
-2. **Sim-Exp 1（主实验：参考 SuperMimic 论文 Fig. 3(a)，筛选后的 BONES-SEED (ID) + LAFAN1 (OOD) 双基准）**
-   - **不再使用 91 条 `bones-seed-cci-smoke` 作为正式实验数据集**，统一改用 **SuperMimic 论文 Fig. 3(a) 协议**（直接调用已合入的 `scripts/eval/fig3a/evaluate.py` 与 `scripts/eval/fig3a/summarize.py`）：
+2. **Sim-Exp 1（主实验 / SOTA 横向对比：零重训、纯推理，参考 SuperMimic 论文 Fig. 3(a)，筛选后的 BONES-SEED (ID) + LAFAN1 (OOD) 双基准）**
+   - **定位**：专门用于**满收敛 70k 主模型 vs. 外部公开 GEAR-SONIC** 的横向对比（与 Exp 3 的短预算内部 Loss 消融错开）；**不再使用 91 条 `bones-seed-cci-smoke` 作为正式实验数据集**，统一改用 **SuperMimic 论文 Fig. 3(a) 协议**（直接调用已合入的 `scripts/eval/fig3a/evaluate.py` 与 `scripts/eval/fig3a/summarize.py`）：
      - **In-Domain（筛选后的全量 BONES-SEED，129,484 条配对轨迹）**：CCI 已跑完 `imitate_sonic`（20k/40k/70k 的 G1 与 SMPL 入口）和公开 GEAR-SONIC（`sonic-g1`、`sonic-smpl`），汇总结果已提交在 `results/fig3a/`，可直接并入最终对比表。
      - **Out-of-Domain（筛选后的未见 LAFAN1 配对集，`datasets/lafan1-eval-paired/`）**：使用 `scripts/eval/fig3a/evaluate.py` 运行全部 4 个策略入口：
        1. `imitate-sonic-g1`（`checkpoints/imitate_sonic/step_70000`）
@@ -313,9 +315,9 @@ ls -lh checkpoints/imitate_sonic/step_70000 scripts/eval/fig3a results/fig3a
      - **速度吞吐基准**：在 `num_envs ∈ [64, 128, 256, 512, 1024, 2048, 4096]` 下对比 World Model rollout 与 MuJoCo 步进吞吐量（steps/s）及加速比，输出 `results/sim/exp2_throughput.csv`。
    - *(提示：若本地机器未存放完整的 129k `bones-seed-paired`，可在 CCI 节点跑 BONES-SEED ID 侧的 Exp 2，或在本地由筛选后的 BONES-SEED 评测切片运行并在 `exp2_meta.json` 中注明样本量。)*
 
-4. **Sim-Exp 3（林家栋自训与评测：联合训练 Loss 设计消融——基于已合入 `rl-project` 的 `SonicAuxLoss`）**
-   - **前提**：联合训练代码 `SonicAuxLoss` 已合并到 `rl-project`（提交 `7ee5397`），先在 `rl-project-sim-eval` 执行 `git fetch origin && git merge origin/rl-project` 即可直接调用全部开关。
-   - **统一训练硬件与变量控制**：**4 组消融实验统一在 SenseCore 集群 1 张 NVIDIA H100（80GB HBM3）上训练**（固定 `--nproc-per-node=1`、相同 `num_envs`、相同 `batch_size`、相同训练步数预算、相同 `bones-seed-paired` 数据与 DR 配置，且统一关闭旧版 `--runner.latent-bc-weight 0.0`），确保**精度与训练速度完全可比**：
+4. **Sim-Exp 3（林家栋自训与评测：联合训练 Loss 设计消融与 1×H100 速度基准——基于已合入 `rl-project` 的 `SonicAuxLoss`）**
+   - **前提与定位**：联合训练代码 `SonicAuxLoss` 已合并到 `rl-project`（提交 `7ee5397`），先在 `rl-project-sim-eval` 执行 `git fetch origin && git merge origin/rl-project` 即可直接调用全部开关。本实验与 Exp 1（70k 满收敛主模型 vs. 公开 GEAR-SONIC）彻底错开，专注于**控制变量下三路对齐各项损失的边际收益与训练吞吐开销**。
+   - **统一训练硬件与变量控制**：**4 组消融实验统一在 SenseCore 集群 1 张 NVIDIA H100（80GB HBM3）上训练**（固定 `--nproc-per-node=1`、相同 `num_envs`、相同 `batch_size`、**相同较短训练步数预算如 10k–20k 步**、相同 `bones-seed-paired` 数据与 DR 配置，且统一关闭旧版 `--runner.latent-bc-weight 0.0`），确保**精度与训练速度完全可比**：
      1. **① Full `SonicAuxLoss`（Ours 完整三路对齐）**：
         `--runner.slot-mix.motion 0.5 --runner.slot-mix.smpl 0.5 --runner.latent-bc-weight 0.0 --runner.sonic-g1-recon-weight 0.01 --runner.sonic-g1-smpl-latent-weight 1.0 --runner.sonic-reencoded-smpl-g1-latent-weight 1.0`
      2. **② w/o Cycle（去再编码循环一致性）**：
@@ -408,7 +410,7 @@ gh pr create --base rl-project --head rl-project-sim-eval \
 > ```text
 > 请阅读 TEAM_GUIDE.md 角色 B 的 Sim-Exp 3、src/supermimic/models.py（SonicAuxLoss）、src/supermimic/runners/supermimic_runner.py 与 scripts/eval/fig3a/evaluate.py，确认当前处于 rl-project-sim-eval 分支且已 merge 最新 origin/rl-project（包含 SonicAuxLoss）。
 > 请在 scripts/eval/ 下编写两套辅助脚本：
-> 1. run_exp3_loss_ablation_train.sh（或 Python 启动器）：统一在 SenseCore 集群 1 张 H100（80GB HBM3，--nproc-per-node=1）上，使用相同训练步数、num_envs、batch_size 和 bones-seed-paired 数据集，依次启动 4 组消融训练（全部设 --runner.latent-bc-weight 0.0）：
+> 1. run_exp3_loss_ablation_train.sh（或 Python 启动器）：统一在 SenseCore 集群 1 张 H100（80GB HBM3，--nproc-per-node=1）上，使用相同较短训练步数预算（如 10k–20k 步）、num_envs、batch_size 和 bones-seed-paired 数据集，依次启动 4 组消融训练（全部设 --runner.latent-bc-weight 0.0）：
 >    (1) full: recon=0.01, latent=1.0, cycle=1.0
 >    (2) wo_cycle: recon=0.01, latent=1.0, cycle=0.0
 >    (3) latent_only: recon=0.0, latent=1.0, cycle=0.0
