@@ -1,0 +1,138 @@
+{
+  "source_dataset": "/mnt/aoss/supermimic/datasets/bones-seed-paired",
+  "checkpoint_root": "/mnt/aoss/supermimic/checkpoints/imitate_sonic",
+  "evaluation_snapshot": "/mnt/afs/supermimic_ws/fig3a_eval/acp-smpl-only-2026-12-02_01-52",
+  "sim_env_unchanged": true,
+  "control_rate_hz": 50,
+  "evaluation_conditions": {
+    "start": "first reference frame",
+    "foot_friction": 1.0,
+    "domain_randomization": false,
+    "observation_noise": false,
+    "action_noise": false,
+    "hip_pitch_kp_kd": [
+      99.1,
+      6.31
+    ],
+    "hand_model": "rubber",
+    "smpl_dim": 780,
+    "motion_dim": 640,
+    "normalization": "Per-clip undiscounted return / (5 * 0.02 * reference_frames), averaged across 129,484 clips."
+  },
+  "results": [
+    {
+      "checkpoint_step": 20000,
+      "policy": "acp-g1",
+      "mean_normalized_return": 0.9425906043105841,
+      "mean_episode_reward": 34.45630750821986,
+      "frame_weighted_normalized_return": 0.9445131201121314,
+      "failed_clips": 14,
+      "total_clips": 129484,
+      "played_control_steps": 47234206,
+      "reference_control_steps": 47236406,
+      "broadphase_overflow_messages": 0,
+      "narrowphase_overflow_messages": 0,
+      "line_search_limit_messages": 1127
+    },
+    {
+      "checkpoint_step": 20000,
+      "policy": "acp-smpl",
+      "mean_normalized_return": 0.9259181632610267,
+      "mean_episode_reward": 33.89460815480396,
+      "frame_weighted_normalized_return": 0.9291158692972189,
+      "failed_clips": 27,
+      "total_clips": 129484,
+      "played_control_steps": 47232313,
+      "reference_control_steps": 47236406,
+      "broadphase_overflow_messages": 0,
+      "narrowphase_overflow_messages": 0,
+      "line_search_limit_messages": 1153
+    },
+    {
+      "checkpoint_step": 40000,
+      "policy": "acp-g1",
+      "mean_normalized_return": 0.9481346716332664,
+      "mean_episode_reward": 34.65085690338383,
+      "frame_weighted_normalized_return": 0.9498460901698897,
+      "failed_clips": 16,
+      "total_clips": 129484,
+      "played_control_steps": 47232510,
+      "reference_control_steps": 47236406,
+      "broadphase_overflow_messages": 0,
+      "narrowphase_overflow_messages": 0,
+      "line_search_limit_messages": 1056
+    },
+    {
+      "checkpoint_step": 40000,
+      "policy": "acp-smpl",
+      "mean_normalized_return": 0.9313905464569275,
+      "mean_episode_reward": 34.09454624048994,
+      "frame_weighted_normalized_return": 0.9345965536420361,
+      "failed_clips": 20,
+      "total_clips": 129484,
+      "played_control_steps": 47231975,
+      "reference_control_steps": 47236406,
+      "broadphase_overflow_messages": 0,
+      "narrowphase_overflow_messages": 0,
+      "line_search_limit_messages": 1022
+    },
+    {
+      "checkpoint_step": 70000,
+      "policy": "acp-g1",
+      "mean_normalized_return": 0.9523229264294465,
+      "mean_episode_reward": 34.80266514308624,
+      "frame_weighted_normalized_return": 0.9540074436203675,
+      "failed_clips": 5,
+      "total_clips": 129484,
+      "played_control_steps": 47234933,
+      "reference_control_steps": 47236406,
+      "broadphase_overflow_messages": 0,
+      "narrowphase_overflow_messages": 0,
+      "line_search_limit_messages": 1051
+    },
+    {
+      "checkpoint_step": 70000,
+      "policy": "acp-smpl",
+      "mean_normalized_return": 0.9348964454723993,
+      "mean_episode_reward": 34.20530183302017,
+      "frame_weighted_normalized_return": 0.9376325757185643,
+      "failed_clips": 8,
+      "total_clips": 129484,
+      "played_control_steps": 47235088,
+      "reference_control_steps": 47236406,
+      "broadphase_overflow_messages": 0,
+      "narrowphase_overflow_messages": 0,
+      "line_search_limit_messages": 991
+    }
+  ],
+  "reference_baselines": {
+    "sonic-g1 (archive)": {
+      "mean_normalized_return": 0.8972214670220476,
+      "failed_clips": 206
+    },
+    "sonic-smpl (archive)": {
+      "mean_normalized_return": 0.877535216222796,
+      "failed_clips": 423
+    },
+    "dec2-smpl-only step_20000": {
+      "mean_normalized_return": 0.9257750624576502,
+      "failed_clips": 41
+    },
+    "dec2-smpl-only step_40000": {
+      "mean_normalized_return": 0.9298104729744585,
+      "failed_clips": 14
+    },
+    "dec2-smpl-only step_60000": {
+      "mean_normalized_return": 0.9341949871658707,
+      "failed_clips": 4
+    },
+    "nov30-acp-g1 step_60000": {
+      "mean_normalized_return": 0.9539026479804004,
+      "failed_clips": 13
+    },
+    "nov30-acp-smpl step_60000": {
+      "mean_normalized_return": 0.9422923375827538,
+      "failed_clips": 23
+    }
+  }
+}

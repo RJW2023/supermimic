@@ -1,0 +1,3 @@
+policy,mean_normalized_return,mean_episode_reward,frame_weighted_normalized_return,failed_clips,total_clips,played_control_steps,reference_control_steps
+sonic-g1,0.8972214670220476,32.895855857289234,0.9017381635311627,206,129484,47197336,47236406
+sonic-smpl,0.877535216222796,32.17983337030976,0.8821106212274468,423,129484,47152536,47236406
