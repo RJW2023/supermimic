@@ -106,6 +106,8 @@ def make_env(args, device):
     cfg.seed = 0
     if args.nconmax is not None:
         cfg.sim.nconmax = args.nconmax
+    if args.njmax is not None:
+        cfg.sim.njmax = args.njmax
     cfg.scene.num_envs = args.num_envs
     cfg.scene.env_spacing = 0.0
     cfg.scene.sensors = ()
@@ -209,6 +211,7 @@ def evaluate(args) -> None:
         "dataset": str(args.dataset),
         "checkpoint": str(args.checkpoint or args.sonic_dir),
         "requested_nconmax": args.nconmax,
+        "requested_njmax": args.njmax,
     }
     if output.exists():
         with np.load(output) as prior:
@@ -229,7 +232,11 @@ def evaluate(args) -> None:
     metadata = {
         **inputs,
         "num_envs": args.num_envs,
-        "contact_allocation": {"nconmax": env.cfg.sim.nconmax, "naconmax": env.sim.wp_data.naconmax},
+        "contact_allocation": {
+            "nconmax": env.cfg.sim.nconmax,
+            "naconmax": env.sim.wp_data.naconmax,
+            "njmax": env.sim.wp_data.njmax,
+        },
         "step_dt": env.step_dt,
         "maximum_reward_rate": sum(max(0.0, term.weight) for term in env.cfg.rewards.values()),
         "seed": env.cfg.seed,
@@ -328,13 +335,14 @@ def main() -> None:
     )
     parser.add_argument("--num-envs", type=int, default=4096)
     parser.add_argument("--nconmax", type=int, help="Override MuJoCo Warp contact allocation per environment")
+    parser.add_argument("--njmax", type=int, help="Override MuJoCo Warp constraint allocation per environment")
     parser.add_argument("--limit", type=int, help="Optional random subset of clips (seed=0) for quick smoke runs")
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args()
     if args.num_envs <= 0 or (args.limit is not None and args.limit <= 0):
         parser.error("The environment count and any clip limit must be positive")
-    if args.nconmax is not None and args.nconmax <= 0:
-        parser.error("The optional contact allocation must be positive")
+    if any(value is not None and value <= 0 for value in (args.nconmax, args.njmax)):
+        parser.error("Contact and constraint allocation overrides must be positive")
     if args.policy.startswith("imitate-sonic-") and not args.checkpoint:
         parser.error("--checkpoint is required for imitate-sonic-* policies")
     if args.policy.startswith("sonic-") and not args.sonic_dir:

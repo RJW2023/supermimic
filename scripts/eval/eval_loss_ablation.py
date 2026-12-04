@@ -11,10 +11,9 @@ from pathlib import Path
 
 import numpy as np
 from fig3a.summarize import summarize
-from run_exp3_loss_ablation import ARMS, sha256, write_csv
+from run_exp3_loss_ablation import ARMS, OVERFLOW_DIAGNOSTICS, sha256, write_csv
 
 POLICIES = ("imitate-sonic-g1", "imitate-sonic-smpl")
-OVERFLOW_DIAGNOSTICS = ("broadphase overflow", "narrowphase overflow")
 
 
 def load_training(root: Path) -> tuple[dict, dict]:
@@ -32,6 +31,7 @@ def load_training(root: Path) -> tuple[dict, dict]:
     "num_envs",
     "wm_batch_size",
     "policy_batch_size",
+    "njmax",
     "training_data",
   )
   for arm, weights in ARMS.items():
@@ -42,7 +42,7 @@ def load_training(root: Path) -> tuple[dict, dict]:
     )
     if current != (arm, weights) or "H100" not in receipt["hardware"]:
       raise ValueError(f"Training protocol changed for {arm}")
-    if receipts and any(receipt[key] != receipts["full"][key] for key in common):
+    if receipts and any(receipt.get(key) != receipts["full"].get(key) for key in common):
       raise ValueError(f"Training controls changed for {arm}")
     checkpoint = Path(receipt["checkpoint"])
     for name, checksum in receipt["files_sha256"].items():
@@ -109,6 +109,8 @@ def evaluate(args) -> None:
           str(args.num_envs),
           "--nconmax",
           str(args.nconmax),
+          "--njmax",
+          str(args.njmax),
           "--device",
           args.device,
         ]
@@ -156,10 +158,12 @@ def evaluate(args) -> None:
     "training_arm_weights": {arm: proof["weights"] for arm, proof in training.items()},
     "training_hardware": training["full"]["hardware"],
     "training_iterations": training["full"]["iterations"],
+    "training_njmax": training["full"].get("njmax"),
     "training_checkpoint_sha256": {
       arm: proof["files_sha256"] for arm, proof in training.items()
     },
     "evaluation_nconmax": args.nconmax,
+    "evaluation_njmax": args.njmax,
     "dataset_indices_sha256": dataset_indices,
     "rollout_sha256": rollout_hashes,
   }
@@ -175,10 +179,11 @@ def main() -> None:
     p.add_argument(f"--{name}", type=lambda value: Path(value).resolve(), required=True)
   p.add_argument("--num-envs", type=int, default=2048)
   p.add_argument("--nconmax", type=int, default=128)
+  p.add_argument("--njmax", type=int, default=1024)
   p.add_argument("--device", default="cuda:0")
   args = p.parse_args()
-  if min(args.num_envs, args.nconmax) < 1:
-    p.error("The environment count and contact allocation must be positive")
+  if min(args.num_envs, args.nconmax, args.njmax) < 1:
+    p.error("The environment count and contact and constraint allocations must be positive")
   evaluate(args)
 
 

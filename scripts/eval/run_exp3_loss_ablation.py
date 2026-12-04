@@ -11,6 +11,7 @@ import re
 import subprocess
 import sys
 import time
+from collections import deque
 from hashlib import file_digest
 from pathlib import Path
 
@@ -38,6 +39,7 @@ METRIC_NAMES = (
 )
 LOG_INTERVAL = 100
 TASK = "SuperMimic-GenCoord-G1"
+OVERFLOW_DIAGNOSTICS = ("broadphase overflow", "narrowphase overflow", "nefc overflow")
 
 
 def sha256(path: Path) -> str:
@@ -110,6 +112,7 @@ def run_arm(args, name: str, hardware: str, data: dict) -> tuple[dict, list[dict
     "num_envs": args.num_envs,
     "wm_batch_size": args.wm_batch_size,
     "policy_batch_size": args.policy_batch_size,
+    "njmax": args.njmax,
     "training_data": data,
     "weights": {
       "reconstruction": weights[0],
@@ -119,7 +122,7 @@ def run_arm(args, name: str, hardware: str, data: dict) -> tuple[dict, list[dict
   }
   if receipt_file.is_file():
     existing = json.loads(receipt_file.read_bytes())
-    if any(existing[key] != value for key, value in design.items()):
+    if any(existing.get(key) != value for key, value in design.items()):
       raise ValueError(f"The saved {name} arm used a different experiment design")
     checkpoint = Path(existing["checkpoint"])
     for member, checksum in existing["files_sha256"].items():
@@ -175,9 +178,12 @@ def run_arm(args, name: str, hardware: str, data: dict) -> tuple[dict, list[dict
     "--runner.run-name",
     f"exp3-{name}-s{args.seed}",
   ]
+  if args.njmax is not None:
+    command.extend(("--env.sim.njmax", str(args.njmax)))
   print("EXP3_TRAIN_START", name, hardware, data["clips"], args.steps, flush=True)
   start = time.perf_counter()
   log = root / "training.log"
+  tail = deque(maxlen=45)
   with log.open("x", encoding="utf-8") as stream:
     with subprocess.Popen(
       command,
@@ -195,10 +201,16 @@ def run_arm(args, name: str, hardware: str, data: dict) -> tuple[dict, list[dict
     ) as process:
       for line in process.stdout:
         stream.write(line)
+        tail.append(line)
+        if any(token in line.lower() for token in OVERFLOW_DIAGNOSTICS):
+          process.terminate()
+          print(line, end="", flush=True)
+          raise RuntimeError(f"{name} invalidated by a MuJoCo Warp buffer overflow: {log}")
         if "Learning iteration" in line or "SONIC aux losses enabled" in line:
           stream.flush()
           print(name, line.strip(), flush=True)
       if process.wait() != 0:
+        print("".join(tail), end="", flush=True)
         raise subprocess.CalledProcessError(process.returncode, process.args)
   wall_seconds = time.perf_counter() - start
   curves = parse_log(log, name, args.steps, args.num_envs)
@@ -254,11 +266,13 @@ def main() -> None:
   p.add_argument("--num-envs", type=int, default=2048)
   p.add_argument("--wm-batch-size", type=int, default=1024)
   p.add_argument("--policy-batch-size", type=int, default=2048)
+  p.add_argument("--njmax", type=int, help="MuJoCo Warp constraint allocation per environment")
   p.add_argument("--seed", type=int, default=0)
   args = p.parse_args()
   if (
     args.steps < 3 * LOG_INTERVAL
     or min(args.num_envs, args.wm_batch_size, args.policy_batch_size) < 1
+    or (args.njmax is not None and args.njmax < 1)
   ):
     p.error(
       "The matched run requires at least 300 iterations and positive environment and batch sizes"
