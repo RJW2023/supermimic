@@ -55,6 +55,7 @@ _SONIC_ARMATURE = (
   + (_ARMATURE_7520_14, 2.0 * _ARMATURE_5020, 2.0 * _ARMATURE_5020)
   + ((_ARMATURE_5020,) * 5 + (_ARMATURE_4010,) * 2) * 2
 )
+SONIC_ARMATURE: tuple[float, ...] = _SONIC_ARMATURE
 
 SONIC_DEFAULT_Q: tuple[float, ...] = (
   (-0.312, 0.0, 0.0, 0.669, -0.363, 0.0) * 2

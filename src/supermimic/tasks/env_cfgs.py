@@ -7,7 +7,9 @@ from typing import cast
 
 import mjlab.envs.mdp as mdp
 import torch
+from mjlab.asset_zoo.robots import G1_ACTION_SCALE
 from mjlab.envs import ManagerBasedRlEnv, ManagerBasedRlEnvCfg
+from mjlab.envs.mdp.actions import JointPositionActionCfg
 from mjlab.managers import EventTermCfg, ObservationGroupCfg, ObservationTermCfg
 from mjlab.managers.event_manager import RecomputeLevel, requires_model_fields
 from mjlab.managers.scene_entity_config import SceneEntityCfg
@@ -23,7 +25,12 @@ from supermimic.representations import (
 )
 from supermimic.utils.g1_dds_bridge import G1_JOINTS
 from supermimic.utils.g1_dex3 import HandModel, get_g1_dex3_robot_cfg
-from supermimic.utils.sonic_idle_policy import SONIC_KD, SONIC_KP
+from supermimic.utils.sonic_idle_policy import (
+  SONIC_ACTION_SCALE,
+  SONIC_ARMATURE,
+  SONIC_KD,
+  SONIC_KP,
+)
 
 _DEFAULT_ASSET_CFG = SceneEntityCfg("robot")
 
@@ -169,9 +176,23 @@ SONIC_MASS_DR_BODIES = (
   "left_wrist_yaw_link",
   "right_wrist_yaw_link",
 )
-SONIC_MASS_DR_RANGE = (0.8, 2.5)
+# Matches SONIC sonic_release/config.yaml randomize_rigid_body_mass on
+# ``.*wrist_yaw.*|torso_link`` (scale in [0.8, 1.5]).
+SONIC_MASS_DR_RANGE = (0.8, 1.5)
 SONIC_PUSH_INTERVAL_RANGE_S = (4.0, 6.0)
 G1_TORSO_COM_X_RANGE = (-0.04, 0.06)
+
+# MuJoCo Warp's ``implicitfast`` integrator drops d(qfrc_bias)/d(qvel); with
+# heavier Dex3-1 hands (0.781 kg, 4x inertia) downstream of the light 0.085 kg
+# wrist_roll_link, fast arm swings destabilize at dt=5 ms. Using 2.5 ms x 8
+# preserves the exact 50 Hz control rate while eliminating Coriolis blow-ups,
+# and raising njmax to 400 avoids constraint overflows from the 4-capsule hands.
+DEX3_PHYSICS_DT = 0.0025
+DEX3_DECIMATION = 8
+DEX3_NJMAX = 400
+RUBBER_PHYSICS_DT = 0.005
+RUBBER_DECIMATION = 4
+RUBBER_NJMAX = 250
 
 
 @requires_model_fields("body_mass", "body_inertia", recompute=RecomputeLevel.set_const)
@@ -229,13 +250,15 @@ def body_mass_and_inertia(
 
 
 def _align_hip_pitch_pd(cfg: ManagerBasedRlEnvCfg) -> None:
-  """Align G1 thigh (hip_pitch) PD gains with SONIC policy_parameters.hpp."""
+  """Align G1 thigh (hip_pitch) PD, armature, and action scale with SONIC."""
   robot = cfg.scene.entities["robot"]
   assert robot.articulation is not None
   hip_pitch_target = ".*_hip_pitch_joint"
   hip_pitch_idx = G1_JOINTS.index("left_hip_pitch_joint")
   hp_kp = SONIC_KP[hip_pitch_idx]
   hp_kd = SONIC_KD[hip_pitch_idx]
+  hp_armature = SONIC_ARMATURE[hip_pitch_idx]
+  hp_scale = SONIC_ACTION_SCALE[hip_pitch_idx]
   updated = []
   for actuator in robot.articulation.actuators:
     if hip_pitch_target not in actuator.target_names_expr:
@@ -252,9 +275,19 @@ def _align_hip_pitch_pd(cfg: ManagerBasedRlEnvCfg) -> None:
         target_names_expr=(hip_pitch_target,),
         stiffness=hp_kp,
         damping=hp_kd,
+        armature=hp_armature,
       )
     )
   robot.articulation = replace(robot.articulation, actuators=tuple(updated))
+
+  joint_pos_action = cfg.actions.get("joint_pos")
+  if isinstance(joint_pos_action, JointPositionActionCfg) and isinstance(
+    joint_pos_action.scale, dict
+  ):
+    joint_pos_action.scale = {
+      **joint_pos_action.scale,
+      hip_pitch_target: hp_scale,
+    }
 
 
 def configure_g1_hand_model(
@@ -262,7 +295,18 @@ def configure_g1_hand_model(
 ) -> None:
   """Select G1's end-effector hand model (``'dex3'`` or legacy ``'rubber'``)."""
   cfg.scene.entities["robot"] = get_g1_dex3_robot_cfg(hand_model)
-  _align_hip_pitch_pd(cfg)
+  if hand_model == "dex3":
+    _align_hip_pitch_pd(cfg)
+    cfg.sim.mujoco.timestep = DEX3_PHYSICS_DT
+    cfg.decimation = DEX3_DECIMATION
+    cfg.sim.njmax = max(cfg.sim.njmax, DEX3_NJMAX)
+  else:
+    joint_pos_action = cfg.actions.get("joint_pos")
+    if isinstance(joint_pos_action, JointPositionActionCfg):
+      joint_pos_action.scale = dict(G1_ACTION_SCALE)
+    cfg.sim.mujoco.timestep = RUBBER_PHYSICS_DT
+    cfg.decimation = RUBBER_DECIMATION
+    cfg.sim.njmax = RUBBER_NJMAX
 
 
 def gencoord_env_cfg(

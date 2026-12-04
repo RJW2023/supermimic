@@ -33,9 +33,10 @@ _DEX3_ASSET_DIR = Path(__file__).resolve().parent.parent / "assets" / "dex3"
 # error < 1e-18 kg*m^2).
 DEX3_WRIST_YAW_MASS = 0.78112246
 RUBBER_WRIST_YAW_MASS = 0.254576
-# Midpoint of body_mass SimContext mean under SONIC_MASS_DR_RANGE=(0.8, 2.5):
-# rubber mean ~ 0.420 kg, dex3 mean ~ 1.289 kg.
-_DEX3_SIM_CONTEXT_MASS_THRESHOLD = 0.8
+# Midpoint separating rubber-hand vs Dex3-1 body_mass SimContext means across
+# both SONIC's (0.8, 1.5) DR (rubber ~0.293 kg, dex3 ~0.898 kg) and legacy
+# (0.8, 2.5) DR checkpoints (rubber ~0.420 kg, dex3 ~1.289 kg).
+_DEX3_SIM_CONTEXT_MASS_THRESHOLD = 0.65
 
 _DEX3_HAND_SPECS: dict[str, dict[str, Any]] = {
   "left": {
@@ -150,10 +151,10 @@ def get_g1_dex3_robot_cfg(hand_model: HandModel = "dex3") -> EntityCfg:
 def infer_checkpoint_hand_model(bundle: dict[str, Any] | None) -> HandModel:
   """Infer whether a saved ``world_model.pt`` trained with Dex3-1 or rubber hands.
 
-  New Dex3-1 checkpoints have ``BodyMassSpec`` wrist mass means around
-  ``0.781 * 1.65 ≈ 1.29 kg``; legacy rubber-hand checkpoints either omit
-  ``BodyMassSpec`` (33-dim ``sim_context``) or have wrist means around
-  ``0.255 * 1.65 ≈ 0.42 kg``.
+  Dex3-1 checkpoints have ``BodyMassSpec`` wrist mass means around
+  ``0.781 * 1.15 ≈ 0.90 kg`` (or ``≈ 1.29 kg`` under legacy ``(0.8, 2.5)`` DR);
+  rubber-hand checkpoints either omit ``BodyMassSpec`` (33-dim ``sim_context``)
+  or have wrist means around ``0.29–0.42 kg``.
   """
   if not isinstance(bundle, dict):
     return "rubber"

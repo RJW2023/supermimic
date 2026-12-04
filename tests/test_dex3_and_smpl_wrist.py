@@ -9,11 +9,26 @@ import numpy as np
 import pytest
 import torch
 
+from supermimic.replay_buffer import FieldSpec, ReplayBuffer
 from supermimic.representations import NUM_GOAL_FRAMES, GenCoordRepresentation
 from supermimic.runners.run_config import infer_play_runner_cfg, load_play_runner_cfg
-from supermimic.runners.supermimic_runner import SuperMimicRunnerCfg, build_actor
+from supermimic.runners.supermimic_runner import (
+  SuperMimicRunner,
+  SuperMimicRunnerCfg,
+  build_actor,
+)
 from supermimic.scripts.pico_recording import PicoTrajectoryRecorder
-from supermimic.tasks.env_cfgs import gencoord_env_cfg
+from supermimic.tasks.env_cfgs import (
+  DEX3_DECIMATION,
+  DEX3_NJMAX,
+  DEX3_PHYSICS_DT,
+  RUBBER_DECIMATION,
+  RUBBER_NJMAX,
+  RUBBER_PHYSICS_DT,
+  SONIC_MASS_DR_RANGE,
+  configure_g1_hand_model,
+  gencoord_env_cfg,
+)
 from supermimic.tasks.smpl import (
   SMPL_FRAME_DIM,
   SMPL_FRAMES_FILE,
@@ -100,22 +115,65 @@ def test_dex3_hand_model_matches_sonic_main_urdf_physics_and_stays_29dof():
 
 
 def test_gencoord_env_cfg_defaults_to_dex3_and_infers_checkpoint_hand_model():
+  from mjlab.asset_zoo.robots import G1_ACTION_SCALE
+
+  from supermimic.utils.sonic_idle_policy import (
+    SONIC_ACTION_SCALE,
+    SONIC_ARMATURE,
+    SONIC_KD,
+    SONIC_KP,
+  )
+
+  orig_hp_scale = G1_ACTION_SCALE[".*_hip_pitch_joint"]
   dex3_cfg = gencoord_env_cfg(play=False)
+  assert dex3_cfg.sim.mujoco.timestep == DEX3_PHYSICS_DT == 0.0025
+  assert dex3_cfg.decimation == DEX3_DECIMATION == 8
+  assert pytest.approx(dex3_cfg.sim.mujoco.timestep * dex3_cfg.decimation) == 0.02
+  assert dex3_cfg.sim.njmax == DEX3_NJMAX == 400
+  assert SONIC_MASS_DR_RANGE == (0.8, 1.5)
+  assert dex3_cfg.events["body_mass"].params["ranges"] == (0.8, 1.5)
+
+  # Global G1_ACTION_SCALE must not be mutated; dex3 hip_pitch matches SONIC fully.
+  assert G1_ACTION_SCALE[".*_hip_pitch_joint"] == orig_hp_scale
+  assert dex3_cfg.actions["joint_pos"].scale[".*_hip_pitch_joint"] == pytest.approx(
+    SONIC_ACTION_SCALE[0]
+  )
+  hp_act = [
+    a
+    for a in dex3_cfg.scene.entities["robot"].articulation.actuators
+    if ".*_hip_pitch_joint" in a.target_names_expr
+  ]
+  assert len(hp_act) == 1
+  assert hp_act[0].stiffness == pytest.approx(SONIC_KP[0])
+  assert hp_act[0].damping == pytest.approx(SONIC_KD[0])
+  assert hp_act[0].armature == pytest.approx(SONIC_ARMATURE[0])
+
   m = dex3_cfg.scene.entities["robot"].build().spec.compile()
   assert pytest.approx(float(m.body("left_wrist_yaw_link").mass[0]), rel=1e-6) == (
     DEX3_WRIST_YAW_MASS
   )
 
+  # Switching to legacy rubber restores original 5ms/dec=4/njmax=250 & hip_pitch scale.
+  configure_g1_hand_model(dex3_cfg, "rubber")
+  assert dex3_cfg.sim.mujoco.timestep == RUBBER_PHYSICS_DT == 0.005
+  assert dex3_cfg.decimation == RUBBER_DECIMATION == 4
+  assert dex3_cfg.sim.njmax == RUBBER_NJMAX == 250
+  assert dex3_cfg.actions["joint_pos"].scale[".*_hip_pitch_joint"] == pytest.approx(
+    orig_hp_scale
+  )
+
   # Legacy pre-DR checkpoint (33-dim sim_context) -> rubber.
   assert infer_checkpoint_hand_model({"sim_context": {"mean": torch.zeros(33)}}) == "rubber"
-  # Rubber-hand DR checkpoint (~0.42 kg mean) -> rubber.
-  rubber_mean = torch.zeros(36)
-  rubber_mean[-3:] = torch.tensor([12.9, 0.42, 0.42])
-  assert infer_checkpoint_hand_model({"sim_context": {"mean": rubber_mean}}) == "rubber"
-  # Dex3-1 DR checkpoint (~1.29 kg mean) -> dex3.
-  dex3_mean = torch.zeros(36)
-  dex3_mean[-3:] = torch.tensor([12.9, 1.289, 1.289])
-  assert infer_checkpoint_hand_model({"sim_context": {"mean": dex3_mean}}) == "dex3"
+  # Rubber-hand DR checkpoints (~0.29 kg under 0.8-1.5, ~0.42 kg under legacy 0.8-2.5) -> rubber.
+  for val in (0.293, 0.42):
+    rubber_mean = torch.zeros(36)
+    rubber_mean[-3:] = torch.tensor([12.9, val, val])
+    assert infer_checkpoint_hand_model({"sim_context": {"mean": rubber_mean}}) == "rubber"
+  # Dex3-1 DR checkpoints (~0.90 kg under 0.8-1.5, ~1.29 kg under legacy 0.8-2.5) -> dex3.
+  for val in (0.898, 1.289):
+    dex3_mean = torch.zeros(36)
+    dex3_mean[-3:] = torch.tensor([12.9, val, val])
+    assert infer_checkpoint_hand_model({"sim_context": {"mean": dex3_mean}}) == "dex3"
 
 
 def test_smpl_task_with_6dof_wrist_matches_canonical_mujoco_indices():
@@ -305,3 +363,119 @@ def test_real_deploy_logger_supports_82_dim_smpl_with_wrist(tmp_path):
   np.testing.assert_allclose(
     z["smpl_input"][0, SMPL_FRAME_DIM:], [0.1, 0.2, 0.3, 0.4, 0.5, 0.6], atol=1e-6
   )
+
+
+def test_runner_nan_guard_isolates_diverged_env_and_protects_normalizers():
+  from tensordict import TensorDict
+
+  num_envs, state_dim, act_dim = 4, 8, 4
+  reset_calls: list[list[int]] = []
+
+  def _fake_reset(env_ids=None):
+    ids = env_ids.tolist() if env_ids is not None else list(range(num_envs))
+    reset_calls.append(ids)
+    return {
+      "full_state": torch.zeros(num_envs, state_dim),
+      "actor": torch.zeros(num_envs, act_dim),
+    }, {}
+
+  def _fake_step(actions):
+    assert torch.isfinite(actions).all(), "NaN guard must sanitize actions before env.step"
+    next_full = torch.ones(num_envs, state_dim)
+    next_actor = torch.ones(num_envs, act_dim)
+    rewards = torch.ones(num_envs)
+    # Env 1 blows up to NaN during physics stepping.
+    next_full[1, 3] = float("nan")
+    next_actor[1, 0] = float("nan")
+    rewards[1] = float("nan")
+    dones = torch.zeros(num_envs, dtype=torch.long)
+    extras = {
+      "time_outs": torch.zeros(num_envs, dtype=torch.bool),
+      "log": {"ok_metric": 1.0, "bad_metric": float("nan")},
+    }
+    return (
+      TensorDict({"full_state": next_full, "actor": next_actor}, batch_size=[num_envs]),
+      rewards,
+      dones,
+      extras,
+    )
+
+  motion_cmd = SimpleNamespace(time_steps=torch.zeros(num_envs, dtype=torch.long))
+  unwrapped = SimpleNamespace(
+    command_manager=SimpleNamespace(get_term=lambda _name: motion_cmd),
+    reset=_fake_reset,
+  )
+  env = SimpleNamespace(num_envs=num_envs, unwrapped=unwrapped, step=_fake_step)
+
+  wm_norm_batches: list[tuple[torch.Tensor, torch.Tensor]] = []
+  actor_norm_batches: list[TensorDict] = []
+
+  runner = SuperMimicRunner.__new__(SuperMimicRunner)
+  runner.env = env
+  runner.device = "cpu"
+  runner.action_manager = SimpleNamespace(action=torch.zeros(num_envs, act_dim))
+  runner.replay_buffer = ReplayBuffer(
+    schema={
+      "state": FieldSpec(state_dim),
+      "action": FieldSpec(act_dim),
+      "prev_action": FieldSpec(act_dim),
+      "motion_time": FieldSpec(dtype=torch.long),
+      "terminated": FieldSpec(dtype=torch.bool),
+      "truncated": FieldSpec(dtype=torch.bool),
+    },
+    buffer_size=4,
+    num_envs=num_envs,
+    device="cpu",
+  )
+  runner._pending_norm_updates = []
+  runner._nan_env_resets = 0
+  runner._nan_guard_warnings = 0
+  runner.world_model_learner = SimpleNamespace(
+    update_normalization=lambda s, a: wm_norm_batches.append((s.clone(), a.clone()))
+  )
+  runner.policy_learner = SimpleNamespace(
+    actor=SimpleNamespace(
+      train=lambda: None,
+      update_normalization=lambda td: actor_norm_batches.append(td.clone()),
+    )
+  )
+
+  # Also inject a NaN action on env 2 to verify pre-step action sanitization.
+  actions = torch.full((num_envs, act_dim), 0.25)
+  actions[2, 0] = float("nan")
+  curr_states = torch.full((num_envs, state_dim), 0.5)
+  actor_td = TensorDict(
+    {"obs": torch.ones(num_envs, 1, act_dim), "smpl": torch.ones(num_envs, 6)},
+    batch_size=[num_envs],
+  )
+
+  next_obs, rewards, dones, extras = runner._step_and_store(
+    actions, curr_states, actor_td=actor_td
+  )
+  runner._flush_normalization()
+
+  # Env 1 (bad_post) was immediately reset; env 2 had bad_act; total 2 bad envs.
+  assert reset_calls == [[1]]
+  assert runner._nan_env_resets == 2
+  assert torch.isfinite(next_obs["full_state"]).all()
+  assert torch.isfinite(next_obs["actor"]).all()
+  assert torch.isfinite(rewards).all()
+  assert float(rewards[1]) == 0.0 and float(rewards[2]) == 0.0
+  assert float(rewards[0]) == 1.0 and float(rewards[3]) == 1.0
+  assert dones.tolist() == [0, 1, 1, 0]
+  assert extras["time_outs"].tolist() == [False, True, True, False]
+  assert "ok_metric" in extras["log"] and "bad_metric" not in extras["log"]
+
+  # Replay buffer holds zero NaNs and marks envs 1 & 2 truncated.
+  stored = runner.replay_buffer._storage[:, 0]
+  assert torch.isfinite(stored["state"]).all()
+  assert torch.isfinite(stored["action"]).all()
+  assert stored["truncated"].tolist() == [False, True, True, False]
+
+  # Normalizers only received the 2 clean rows (envs 0 and 3).
+  assert len(wm_norm_batches) == 1
+  assert wm_norm_batches[0][0].shape == (2, state_dim)
+  assert torch.isfinite(wm_norm_batches[0][0]).all()
+  assert torch.isfinite(wm_norm_batches[0][1]).all()
+  assert len(actor_norm_batches) == 1
+  assert actor_norm_batches[0].batch_size == torch.Size([2])

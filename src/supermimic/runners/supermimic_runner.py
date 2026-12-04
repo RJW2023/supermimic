@@ -292,6 +292,38 @@ class Ratio:
     return repeats
 
 
+def _finite_rows_td(td: TensorDict) -> torch.Tensor:
+  """Return a 1-D bool mask of batch rows where every floating tensor is finite."""
+  batch = int(td.batch_size[0])
+  valid = torch.ones(batch, dtype=torch.bool, device=td.device)
+  for tensor in td.values(include_nested=True, leaves_only=True):
+    if tensor.is_floating_point():
+      row_ok = torch.isfinite(tensor.reshape(batch, -1)).all(dim=-1)
+      valid = valid & row_ok.to(valid.device)
+  return valid
+
+
+def _sanitize_extras(extras: dict[str, object]) -> dict[str, object]:
+  """Drop non-finite scalar/tensor values from nested log dicts in ``extras``."""
+  cleaned: dict[str, object] = {}
+  for key, val in extras.items():
+    if isinstance(val, dict):
+      sub: dict[object, object] = {}
+      for sk, sv in val.items():
+        if isinstance(sv, torch.Tensor):
+          if not sv.is_floating_point() or torch.isfinite(sv).all():
+            sub[sk] = sv
+        elif isinstance(sv, float):
+          if sv == sv and abs(sv) != float("inf"):
+            sub[sk] = sv
+        else:
+          sub[sk] = sv
+      cleaned[key] = sub
+    else:
+      cleaned[key] = val
+  return cleaned
+
+
 class BaseRunner[CfgT: BaseRunnerCfg]:
   """Base class with shared initialization for all runners.
 
@@ -354,6 +386,8 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
 
     self._pending_norm_updates: list[tuple] = []
     self._sim_history: torch.Tensor | None = None
+    self._nan_env_resets = 0
+    self._nan_guard_warnings = 0
 
   def _seed_sim_history(self) -> None:
     """Seed the real-sim obs-history ring with the noised current sensor."""
@@ -470,42 +504,115 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
   ) -> tuple[TensorDict, torch.Tensor, torch.Tensor, dict[str, object]]:
     """Step the env and write the transition to the replay buffer.
 
-    When given, ``actor_td`` is queued for the actor-normalizer update.
+    Guards against non-finite actions or simulation states so a single physics
+    divergence can never poison the replay buffer or running normalizers.
+    When given, finite rows of ``actor_td`` are queued for the actor-normalizer
+    update.
     """
     motion_cmd = self.env.unwrapped.command_manager.get_term("motion")
     motion_times = motion_cmd.time_steps.clone()
 
-    raw_actions = actions.detach().clone()
+    bad_act = ~torch.isfinite(actions).all(dim=-1)
+    safe_actions = torch.where(bad_act.unsqueeze(-1), 0.0, actions)
+    raw_actions = safe_actions.detach().clone()
     prev_action = self.action_manager.action.clone()
 
-    next_obs, rewards, dones, extras = self.env.step(actions)
+    next_obs, rewards, dones, extras = self.env.step(safe_actions)
 
     truncated = extras.get(
       "time_outs",
       torch.zeros(self.env.num_envs, dtype=torch.bool, device=self.device),
-    )
-    terminated = dones.bool() & ~truncated
+    ).to(self.device, dtype=torch.bool)
+    terminated = dones.bool().to(self.device) & ~truncated
+
+    bad_pre = bad_act | ~torch.isfinite(curr_states).all(dim=-1)
+    bad_pre = bad_pre | ~torch.isfinite(prev_action).all(dim=-1)
+    if extra_fields:
+      for field_val in extra_fields.values():
+        if field_val.is_floating_point():
+          bad_pre = bad_pre | ~torch.isfinite(field_val).all(dim=-1)
+    bad_post = ~torch.isfinite(rewards.to(self.device))
+    for key in ("full_state", "actor"):
+      if key in next_obs:
+        bad_post = bad_post | ~torch.isfinite(next_obs[key].to(self.device)).all(dim=-1)
+    bad_any = bad_pre | bad_post
+
+    store_states = curr_states
+    store_extra = dict(extra_fields) if extra_fields else {}
+    good_norm_mask: torch.Tensor | None = None
+
+    if bad_any.any():
+      num_bad = int(bad_any.sum().item())
+      self._nan_env_resets = getattr(self, "_nan_env_resets", 0) + num_bad
+      self._nan_guard_warnings = getattr(self, "_nan_guard_warnings", 0) + 1
+      if self._nan_guard_warnings <= 5 or self._nan_guard_warnings % 100 == 0:
+        print(
+          f"[WARN] Non-finite transition detected in {num_bad} env(s) "
+          f"(total={self._nan_env_resets}); sanitizing transition, skipping "
+          "normalizer update for affected envs, and resetting diverged envs."
+        )
+      if bad_pre.any():
+        store_states = torch.nan_to_num(curr_states, nan=0.0, posinf=0.0, neginf=0.0)
+        prev_action = torch.nan_to_num(prev_action, nan=0.0, posinf=0.0, neginf=0.0)
+        store_extra = {
+          k: (
+            torch.nan_to_num(v, nan=0.0, posinf=0.0, neginf=0.0)
+            if v.is_floating_point()
+            else v
+          )
+          for k, v in store_extra.items()
+        }
+      truncated = truncated | bad_any
+      terminated = terminated & ~bad_any
+      dones = dones | bad_any.to(dones.device, dtype=dones.dtype)
+      rewards = torch.where(bad_any.to(rewards.device), 0.0, rewards)
+      extras = _sanitize_extras(extras)
+      extras["time_outs"] = truncated
+      good_norm_mask = ~bad_any
+
+      if bad_post.any():
+        unwrapped = getattr(self.env, "unwrapped", None)
+        reset_fn = getattr(unwrapped, "reset", None)
+        if callable(reset_fn):
+          bad_ids = bad_post.nonzero(as_tuple=False).squeeze(-1)
+          reset_obs, _ = reset_fn(env_ids=bad_ids)
+          next_obs = TensorDict(reset_obs, batch_size=[self.env.num_envs])
+        else:
+          for key in ("full_state", "actor"):
+            if key in next_obs:
+              next_obs[key] = torch.nan_to_num(
+                next_obs[key], nan=0.0, posinf=0.0, neginf=0.0
+              )
 
     fields: dict[str, torch.Tensor] = {
-      "state": curr_states,
+      "state": store_states,
       "action": raw_actions,
       "prev_action": prev_action,
       "motion_time": motion_times,
       "terminated": terminated,
       "truncated": truncated,
     }
-    if extra_fields:
-      fields.update(extra_fields)
+    if store_extra:
+      fields.update(store_extra)
     self.replay_buffer.insert(TensorDict(fields, batch_size=[self.env.num_envs]))
 
     if actor_td is not None:
-      self._pending_norm_updates.append(
-        (
-          curr_states.clone(),
-          raw_actions.clone(),
-          actor_td.detach().clone(),
+      if good_norm_mask is None:
+        self._pending_norm_updates.append(
+          (
+            store_states.clone(),
+            raw_actions.clone(),
+            actor_td.detach().clone(),
+          )
         )
-      )
+      elif good_norm_mask.any():
+        self._pending_norm_updates.append(
+          (
+            store_states[good_norm_mask].clone(),
+            raw_actions[good_norm_mask].clone(),
+            actor_td.detach()[good_norm_mask].clone(),
+          )
+        )
     return next_obs, rewards, dones, extras
 
   def _flush_normalization(self) -> None:
@@ -513,7 +620,17 @@ class BaseRunner[CfgT: BaseRunnerCfg]:
     if not self._pending_norm_updates:
       return
     states, actions, actor_inputs = zip(*self._pending_norm_updates, strict=True)
-    self.world_model_learner.update_normalization(torch.cat(states), torch.cat(actions))
+    cat_states = torch.cat(states)
+    cat_actions = torch.cat(actions)
+    valid = torch.isfinite(cat_states).all(dim=-1) & torch.isfinite(cat_actions).all(
+      dim=-1
+    )
+    if valid.all():
+      self.world_model_learner.update_normalization(cat_states, cat_actions)
+    elif valid.any():
+      self.world_model_learner.update_normalization(
+        cat_states[valid], cat_actions[valid]
+      )
     self._update_actor_normalization(actor_inputs)
     self._pending_norm_updates.clear()
 
@@ -791,7 +908,9 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
       if self._sampler is not None:
         # A failure on a step that also times out counts as the time-out.
         manager = self.env.unwrapped.termination_manager
-        truncated = manager.time_outs.to(self.device, torch.bool)
+        truncated = extras.get("time_outs", manager.time_outs).to(
+          self.device, torch.bool
+        )
         clip_end = manager.get_term("motion_end").to(self.device, torch.bool)
         weights = self._sampler.record(
           motion_times,
@@ -809,7 +928,11 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
   def _update_actor_normalization(self, actor_inputs: tuple[TensorDict, ...]) -> None:
     self.policy_learner.actor.train()
     for actor_td in actor_inputs:
-      self.policy_learner.actor.update_normalization(actor_td)
+      valid = _finite_rows_td(actor_td)
+      if valid.all():
+        self.policy_learner.actor.update_normalization(actor_td)
+      elif valid.any():
+        self.policy_learner.actor.update_normalization(actor_td[valid])
 
   def release_update_graphs(self) -> None:
     """Destroy CUDA graphs while their NCCL communicator is still active."""
@@ -910,6 +1033,8 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
       collect_time = elapsed_time - total_train_time
       if self._sampler is not None and self._sampler.last_high_value_prob is not None:
         loss_dict["Sampling/high_value_prob"] = self._sampler.last_high_value_prob
+      if self._nan_env_resets > 0:
+        loss_dict["Perf/nan_env_resets"] = float(self._nan_env_resets)
       self.logger.log(
         it=log_step,
         total_it=last_log_step + 1,
