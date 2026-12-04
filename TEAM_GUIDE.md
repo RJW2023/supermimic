@@ -94,7 +94,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **Exp 1：主实验（参考 SuperMimic 论文 Fig. 3(a)）** | **In-Domain**：筛选后的全量 BONES-SEED（129,484 条配对轨迹，已落盘 `results/fig3a/`）<br>**Out-of-Domain**：训练未见的筛选 LAFAN1 配对集（`datasets/lafan1-eval-paired/`） | ① `imitate-sonic-g1`（70k，以及 BONES-SEED 上的 20k/40k/70k 演进）<br>② `imitate-sonic-smpl`（70k，及 20k/40k/70k）<br>③ 公开 `sonic-g1`（GEAR-SONIC ONNX）<br>④ 公开 `sonic-smpl`（GEAR-SONIC ONNX） | Fig. 3(a) 统一协议（首帧启动、50 Hz、`foot_friction=1.0`、零噪声/无 DR）：`mean_normalized_return`、`frame_weighted_normalized_return`、`mean_episode_reward`、`failed_clips / total_clips`（LAFAN1 可附按动作类别拆解） |
 | **Exp 2：世界模型保真度与吞吐基准** | **In-Domain**：筛选后的 BONES-SEED（抽样评估）<br>**Out-of-Domain**：筛选后的 LAFAN1 | `imitate_sonic` 70k 的 `WorldModel.dynamics`（`sim_ctx_dim=36`）vs. MuJoCo 真实步进 | ① $H=1 \dots 32$ 步开环累积误差（`root_pos_rmse_m`、`root_ori_err_rad`、`joint_pos_rmse_rad`、`joint_vel_rmse_rads`），对比 ID vs. OOD；<br>② 不同 `num_envs`（64–4096）下 World Model vs. MuJoCo 吞吐与加速比 |
-| **Exp 3：联合训练 Loss 设计消融（基于 `rl-project-joint-bc` `SonicAuxLoss`）** | 统一控制训练步数重训后，在 **筛选后的 BONES-SEED（ID）** 与 **筛选后的 LAFAN1（OOD）** 上按 Fig. 3(a) 协议评测 | 基于 `1a560bf` 代码开关做受控消融：<br>① **Full `SonicAuxLoss`**（`recon=0.01, latent=1.0, cycle=1.0, detach=False`）<br>② **w/o Cycle**（`reencoded_smpl_g1_latent_weight=0`）<br>③ **Latent-only**（`recon=0, cycle=0, latent=1.0`）<br>④ **Unidirectional Anchor**（`sonic_detach_anchor=True`）<br>⑤ **Legacy Post-`tanh` BC**（`latent_bc_weight=0.1`，关闭 SONIC 三项）或 **No Alignment**（全部为 0） | 各消融变体在 G1 与 SMPL 两个编码器入口的 `mean_normalized_return`、`failed_clips`、以及训练期 `g1_smpl_latent_loss` / `g1_recon_loss` / `reencoded_smpl_g1_latent_loss` 收敛曲线 |
+| **Exp 3：联合训练 Loss 设计消融（基于已合入的 `SonicAuxLoss`）** | **统一在 SenseCore 集群 1 张 H100（80GB HBM3）上**按相同步数预算重训后，在 **筛选后的 BONES-SEED（ID）** 与 **筛选后的 LAFAN1（OOD）** 上按 Fig. 3(a) 协议评测 | 基于 `1a560bf` 代码开关做 5 组受控消融：<br>① **Full `SonicAuxLoss`**（`recon=0.01, latent=1.0, cycle=1.0, detach=False`）<br>② **w/o Cycle**（`reencoded_smpl_g1_latent_weight=0`）<br>③ **Latent-only**（`recon=0, cycle=0, latent=1.0`）<br>④ **Unidirectional Anchor**（`sonic_detach_anchor=True`）<br>⑤ **No Alignment / Legacy Post-`tanh` BC**（SONIC 三项全 0，或切回 `latent_bc_weight=0.1`） | **精度指标**：G1 与 SMPL 入口的 `mean_normalized_return`、`failed_clips`、各辅助损失收敛曲线；<br>**训练速度指标（1×H100 同硬件）**：`iter_per_s`（或 `ms_per_iter`）、`wall_clock_min`（达目标步数总耗时）、相对速度比 `speed_ratio`（及可选 `peak_vram_gib`），揭示精度 vs. 训练吞吐权衡 |
 | **Exp 4（真机实验）：Unitree G1 29-DOF 部署与遥测分析** | 真实 29-DOF Unitree G1 + PICO VR | ① Jetson Orin：PyTorch vs. TensorRT + CUDA Graph<br>② 真机数据集回放（`replay` / `replay-g1`）与 PICO 实时遥操（含成功与典型失败日志） | `step_ms` 延迟分布（Mean/P50/P95/P99 vs. 20 ms 红线）、关键关节 `cmd_q` vs. `q`、`upright`、`effort_scale_min` 与失败案例诊断 |
 
 ### 0.6 给所有成员与 AI Agent 的全局红线
@@ -167,16 +167,16 @@ tar -xzf /tmp/sm-assets-v2/checkpoint-imitate-sonic-70k.tar.gz
 
 #### A.2 核心开发与实验任务
 
-1. **完善联合训练代码合入 + 完成 Exp 3 联合训练 Loss 消融训练（CCI 集群）**：
-   - 将 `rl-project-joint-bc`（含 `SonicAuxLoss`，commit `1a560bf`）尽早通过 PR 合入 `rl-project`，使全员与报告组直接基于最新联合训练源码工作。
-   - 基于 `SuperMimicRunnerCfg` 中的 5 个核心 Loss 开关，在**相同训练步数预算、相同数据（`bones-seed-paired`）与相同 DR 配置**下跑受控消融训练（如每组统一到 20k 或 40k 步，与 `imitate_sonic` 同 step 点公平对比）：
-     - **Full `SonicAuxLoss`（基准，已有 `imitate_sonic` 20k/40k/70k）**：`--runner.sonic-g1-recon-weight 0.01 --runner.sonic-g1-smpl-latent-weight 1.0 --runner.sonic-reencoded-smpl-g1-latent-weight 1.0 --runner.sonic-detach-anchor False --runner.latent-bc-weight 0.0`
-     - **w/o Cycle Consistency**：`--runner.sonic-reencoded-smpl-g1-latent-weight 0.0`（保留 `g1_recon=0.01` 与 `g1_smpl_latent=1.0`）
-     - **Latent-Only（无 `kin_decoder`）**：`--runner.sonic-g1-recon-weight 0.0 --runner.sonic-reencoded-smpl-g1-latent-weight 0.0 --runner.sonic-g1-smpl-latent-weight 1.0`
-     - **Unidirectional Anchor**：`--runner.sonic-detach-anchor True`（其余同 Full）
-     - **No Alignment（或 Legacy Post-`tanh` BC）**：全部 SONIC 项设 `0.0`（可选加一组 `--runner.latent-bc-weight 0.1` 对照旧版单向 post-`tanh` BC）
-   - 导出 `imitate_sonic` 主 run 及各消融 run 的 W&B 训练曲线至 `results/training/wandb_curves.csv`（含 `Loss/state`、`Policy/reward`、`Policy/value_function`、`Policy/g1_recon_loss`、`Policy/g1_smpl_latent_loss`、`Policy/reencoded_smpl_g1_latent_loss`、`Policy/sonic_aux_loss`），并把所有超参数与路径记录于 `results/training/runs_meta.json`。
-   - 将消融 checkpoint 打包发布为 `rl-project-assets-v3`（供林家栋统一在筛选后的 LAFAN1 上评测；全量 BONES-SEED 的 Fig. 3(a) 评测可直接在 CCI 上用 `scripts/eval/fig3a/evaluate.py` 跑完并把汇总 CSV 提交到 `results/sim/exp3_loss_ablation.csv`）。
+1. **完成 Exp 3 联合训练 Loss 消融训练（`SonicAuxLoss` 已合入 `rl-project`，统一在 SenseCore 集群 1 张 H100 上运行）**：
+   - `rl-project-joint-bc` 的 `SonicAuxLoss` 代码（`1a560bf`）已合并至 `rl-project`。
+   - **硬件与变量严格对齐**：所有消融变体**统一在 SenseCore 集群 1 张 NVIDIA H100 80GB HBM3 GPU 上训练**（固定 `--nproc-per-node=1`、相同 `num_envs`、相同 `batch_size`、相同训练步数预算、相同 `bones-seed-paired` 数据与 DR 配置），以保证**训练速度指标完全可比**：
+     1. **① Full `SonicAuxLoss`（Ours 完整三路双向对齐）**：`--runner.sonic-g1-recon-weight 0.01 --runner.sonic-g1-smpl-latent-weight 1.0 --runner.sonic-reencoded-smpl-g1-latent-weight 1.0 --runner.sonic-detach-anchor False --runner.latent-bc-weight 0.0`
+     2. **② w/o Cycle（去再编码循环一致性）**：仅设 `--runner.sonic-reencoded-smpl-g1-latent-weight 0.0`（保留 `g1_recon=0.01` 与 `g1_smpl_latent=1.0`）
+     3. **③ Latent-Only（去运动学解码器 `kin_decoder`，仅保留隐空间对齐）**：设 `--runner.sonic-g1-recon-weight 0.0 --runner.sonic-reencoded-smpl-g1-latent-weight 0.0 --runner.sonic-g1-smpl-latent-weight 1.0`
+     4. **④ Unidirectional Anchor（单向 stop-grad G1 锚点）**：同 ①，但设 `--runner.sonic-detach-anchor True`（阻止对齐梯度反传修改 G1 编码器）
+     5. **⑤ No Alignment（无辅助对齐，仅靠共享解码器）或 Legacy Post-`tanh` BC**：三项 SONIC 权重全设 `0.0`（可选另跑一组 `--runner.latent-bc-weight 0.1` 对照旧版 post-`tanh` 单向 Latent BC）
+   - 导出 W&B 训练曲线至 `results/training/wandb_curves.csv`（含 `Loss/state`、`Policy/reward`、`Policy/value_function`、`Policy/g1_recon_loss`、`Policy/g1_smpl_latent_loss`、`Policy/reencoded_smpl_g1_latent_loss`、`Policy/sonic_aux_loss` 以及**单卡 H100 训练速度字段**：`iter_per_s`、`ms_per_iter`、`wall_clock_min`、`peak_vram_gib`），并汇总各变体训练速度表 `results/training/exp3_train_speed_1xh100.csv` 与元信息 `results/training/runs_meta.json`。
+   - 将消融 checkpoint 打包发布为 `rl-project-assets-v3`（供林家栋在筛选后的 LAFAN1 上评测；全量 BONES-SEED 的 Fig. 3(a) 评测可直接在 CCI 上用 `scripts/eval/fig3a/evaluate.py` 跑完并汇总至 `results/sim/exp3_loss_ablation.csv`）。
 2. **Unitree G1 29-DOF 真机定量测试与日志整理**：
    - **安全前提**：必须在悬吊保护架保护下由人工操作启动，等待 `LowState ready` → 人工 Enter 进入 3 秒 `InitControl` → 落地站稳后再进 `Planner Idle` 与 `Pose`。
    - **必测 3 项**：
@@ -239,14 +239,14 @@ gh pr create --base rl-project --head rl-project-joint-bc \
 
 #### A.5 给 AI Agent 的 Prompt 模板
 
-> **Prompt A1（导出 `imitate_sonic` 与 Exp 3 Loss 消融的 W&B 训练曲线及元信息）**
+> **Prompt A1（导出 `imitate_sonic` 与 Exp 3 Loss 消融的 W&B 训练曲线、1×H100 速度指标及元信息）**
 > ```text
 > 请阅读 TEAM_GUIDE.md 第 0 节与角色 A 的要求，核对 src/supermimic/models.py 中的 SonicAuxLoss 与 src/supermimic/runners/supermimic_runner.py 中的配置字段，确认当前处于 rl-project-joint-bc 分支。
-> 我已准备好 imitate_sonic 主训练与各 Loss 消融 run 的 W&B 离线日志目录：<填入路径>。
+> 我已准备好在 SenseCore 集群单张 H100 上跑完的各 Loss 消融 run（以及 imitate_sonic 主 run）的 W&B 离线日志目录：<填入路径>。
 > 请在 scripts/eval/ 下编写 export_training_curves.py：
 > 1. 提取每个 run 随训练步数变化的 Loss/state、Policy/reward、Policy/value_function、Policy/g1_recon_loss、Policy/g1_smpl_latent_loss、Policy/reencoded_smpl_g1_latent_loss、Policy/sonic_aux_loss、Policy/bc_loss；
-> 2. 导出至 results/training/wandb_curves.csv，并将各消融 run 的配置（sonic_g1_recon_weight、sonic_g1_smpl_latent_weight、sonic_reencoded_smpl_g1_latent_weight、sonic_detach_anchor、latent_bc_weight、总步数、checkpoint 路径）写入 results/training/runs_meta.json；
-> 3. 运行脚本验证输出无 NaN，并确保 uv run --no-sync pytest -q 通过。
+> 2. 从训练日志/W&B 时间戳统计每个消融变体在单张 H100（80GB HBM3）上的稳态训练速度：iter_per_s、ms_per_iter、达目标步数的 wall_clock_min、相对 No Alignment 基线的 speed_ratio（及可选 peak_vram_gib），导出至 results/training/exp3_train_speed_1xh100.csv；
+> 3. 合并训练曲线导出至 results/training/wandb_curves.csv，并将各变体配置与硬件信息（1×H100）写入 results/training/runs_meta.json；运行脚本验证无 NaN 且 uv run --no-sync pytest -q 通过。
 > ```
 
 > **Prompt A2（离线分析 G1 真机 `RealDeployLogger` 日志）**
@@ -320,10 +320,10 @@ ls -lh checkpoints/imitate_sonic/step_70000 scripts/eval/fig3a results/fig3a
      - **速度吞吐基准**：在 `num_envs ∈ [64, 128, 256, 512, 1024, 2048, 4096]` 下对比 World Model rollout 与 MuJoCo 步进吞吐量（steps/s）及加速比，输出 `results/sim/exp2_throughput.csv`。
    - *(提示：若本地机器未存放完整的 129k `bones-seed-paired`，可在 CCI 节点跑 BONES-SEED ID 侧的 Exp 2，或在本地由筛选后的 BONES-SEED 评测切片运行并在 `exp2_meta.json` 中注明样本量。)*
 
-4. **Sim-Exp 3（联合训练 Loss 设计消融评测——基于 `rl-project-joint-bc` `SonicAuxLoss`）**
-   - **说明**：已取消原“不重训仅部署改 DR/环境参数”的无效消融，改为严谨的**联合训练 Loss 设计消融评测**。
-   - 对王人杰/武瑞鑫在 `rl-project-joint-bc` 上以相同步数预算重训产出的各消融 checkpoint（① Full `SonicAuxLoss`、② w/o `reencoded_smpl_g1_latent`、③ Latent-only w/o `kin_decoder`、④ `sonic_detach_anchor=True`、⑤ No Alignment / Legacy Post-`tanh` BC），**统一使用 `scripts/eval/fig3a/evaluate.py`** 分别评测每个消融权重的 `imitate-sonic-g1` 与 `imitate-sonic-smpl` 入口（覆盖筛选后的 BONES-SEED ID 与筛选后的 LAFAN1 OOD）。
-   - 汇总输出：`results/sim/exp3_loss_ablation.csv` 与 `results/sim/exp3_loss_ablation.json`（每行记录 `ablation_name`、`step`、`domain`、`policy`、`mean_normalized_return`、`frame_weighted_normalized_return`、`failed_clips`、`total_clips`）。
+4. **Sim-Exp 3（联合训练 Loss 设计消融评测——基于已合入 `rl-project` 的 `SonicAuxLoss`）**
+   - **说明**：已取消原“不重训仅部署改 DR/环境参数”的无效消融，改为严谨的**联合训练 Loss 设计消融评测**；所有变体均由训练组**统一在 SenseCore 集群 1 张 H100（80GB HBM3）上**按相同步数预算重训（保证训练速度指标完全公平可比）。
+   - 对 5 组消融 checkpoint（① Full `SonicAuxLoss`、② w/o `reencoded_smpl_g1_latent`、③ Latent-only w/o `kin_decoder`、④ `sonic_detach_anchor=True`、⑤ No Alignment / Legacy Post-`tanh` BC），**统一使用 `scripts/eval/fig3a/evaluate.py`** 评测每个消融权重的 `imitate-sonic-g1` 与 `imitate-sonic-smpl` 入口（覆盖筛选后的 BONES-SEED ID 与筛选后的 LAFAN1 OOD）。
+   - 结合训练组提供的 `results/training/exp3_train_speed_1xh100.csv`（1×H100 `iter_per_s`、`ms_per_iter`、`wall_clock_min`、`speed_ratio`），汇总输出：`results/sim/exp3_loss_ablation.csv` 与 `results/sim/exp3_loss_ablation.json`（每行记录 `ablation_name`、`step`、`domain`、`policy`、`mean_normalized_return`、`frame_weighted_normalized_return`、`failed_clips`、`total_clips`、`iter_per_s`、`wall_clock_min`、`speed_ratio`）。
 
 #### B.3 完整测试与验收清单（提交前必跑）
 
@@ -402,14 +402,14 @@ gh pr create --base rl-project --head rl-project-sim-eval \
 > 2. eval_throughput.py：在 num_envs ∈ [64, 128, 256, 512, 1024, 2048, 4096] 下测 World Model vs. MuJoCo 步进吞吐与加速比，输出 results/sim/exp2_throughput.csv。
 > ```
 
-> **Prompt B3（Exp 3：按 Fig. 3(a) 协议批量评测 `SonicAuxLoss` 联合训练 Loss 消融权重）**
+> **Prompt B3（Exp 3：按 Fig. 3(a) 协议批量评测 `SonicAuxLoss` 联合训练 Loss 消融权重并关联 1×H100 训练速度）**
 > ```text
 > 请阅读 TEAM_GUIDE.md 角色 B 的 Sim-Exp 3 与 scripts/eval/fig3a/evaluate.py，确认当前在 rl-project-sim-eval 分支。
-> 联合训练 Loss 消融各变体的 checkpoint 目录如下：<填入 full / wo_cycle / latent_only / detach_anchor / no_align 等目录及训练步数>。
+> 联合训练 Loss 消融各变体的 checkpoint 目录如下（均在 SenseCore 单张 H100 上同预算训练）：<填入 full / wo_cycle / latent_only / detach_anchor / no_align 等目录及训练步数>。
 > 请在 scripts/eval/ 下新建 eval_loss_ablation.py：
 > 1. 调用 scripts/eval/fig3a/evaluate.py 对每个消融 checkpoint 的 imitate-sonic-g1 与 imitate-sonic-smpl 入口，分别在筛选后的 BONES-SEED（ID）与 datasets/lafan1-eval-paired（OOD）上运行统一 Fig. 3(a) 评测；
-> 2. 汇总输出 results/sim/exp3_loss_ablation.csv 与 results/sim/exp3_loss_ablation.json（包含 ablation_name、step、domain、policy、mean_normalized_return、frame_weighted_normalized_return、failed_clips、total_clips）；
-> 3. 检查全部数值有限且无 NaN。
+> 2. 若 results/training/exp3_train_speed_1xh100.csv 已存在，则按 ablation_name 合并单卡 H100 训练速度字段（iter_per_s、ms_per_iter、wall_clock_min、speed_ratio）；
+> 3. 汇总输出 results/sim/exp3_loss_ablation.csv 与 results/sim/exp3_loss_ablation.json，检查全部数值有限且无 NaN。
 > ```
 
 ---
@@ -448,7 +448,7 @@ git merge origin/rl-project
     - **Table 1**：原版 G1 `motion` encoder vs. 新增 `smpl` encoder vs. 公开 GEAR-SONIC 输入/视界/架构对比表
     - **Table 2 & Fig. 3（Exp 1 — Fig. 3(a) 主实验）**：`imitate_sonic`（G1 & SMPL）vs. 公开 GEAR-SONIC（G1 & SMPL）在**筛选后全量 BONES-SEED（ID，129,484 条）**与**未见 LAFAN1（OOD）**上的归一化回报与失败数对比 + `imitate_sonic` 20k/40k/70k 演进曲线 + LAFAN1 动作类别拆解图
     - **Fig. 4（Exp 2 — 世界模型分析）**：(a) W&B 训练曲线；(b) 世界模型 $H=1 \dots 32$ 步在筛选后 BONES-SEED（ID）vs. LAFAN1（OOD）上的开环累积误差曲线；(c) World Model vs. MuJoCo 吞吐加速比
-    - **Table 3 & Fig. 5（Exp 3 — 联合训练 Loss 设计消融）**：Full `SonicAuxLoss` vs. w/o Cycle vs. Latent-only vs. Unidirectional Anchor vs. No Alignment / Legacy BC 的定量消融表与对比图
+    - **Table 3 & Fig. 5（Exp 3 — 联合训练 Loss 设计消融）**：Full `SonicAuxLoss` vs. w/o Cycle vs. Latent-only vs. Unidirectional Anchor vs. No Alignment / Legacy BC 的定量消融表与对比图（**同时呈现 G1/SMPL 跟踪精度与 SenseCore 1×H100 训练速度 `iter/s` / `wall_clock_min` 的精度-吞吐权衡**）
     - **Table 4 & Fig. 6（真机实验）**：Jetson Orin PyTorch vs. TensorRT 延迟分布（对比 20 ms 红线）+ 关键关节 `cmd_q` vs. `q` / `upright` / `effort_scale_min` 波形图与实拍序列帧
     - **Failure Analysis & Negative Findings、Limitations & Future Work、5 人 Individual Contributions 表与支撑材料链接核验**。
 
@@ -515,7 +515,7 @@ gh pr create --base rl-project --head rl-project-report \
 > 2. 自动生成：
 >    - table2_fig3a_main.tex & fig3_fig3a_id_ood.pdf（基于 results/fig3a/ 全量 BONES-SEED 与 results/sim/exp1_fig3a_lafan*，对比 imitate_sonic G1/SMPL 与公开 SONIC G1/SMPL，附 20k/40k/70k 曲线及 LAFAN1 动作类别拆解）
 >    - fig4_wm_and_training.pdf（W&B 训练曲线 + 筛选后 BONES-SEED(ID) vs. LAFAN1(OOD) 世界模型 1–32 步开环误差 + 吞吐加速比）
->    - table3_loss_ablation.tex & fig5_loss_ablation.pdf（基于 results/sim/exp3_loss_ablation.csv 的 SonicAuxLoss 消融）
+>    - table3_loss_ablation.tex & fig5_loss_ablation.pdf（基于 results/sim/exp3_loss_ablation.csv 与 results/training/exp3_train_speed_1xh100.csv，同时展示各 SonicAuxLoss 变体的 ID/OOD 跟踪精度与 SenseCore 1×H100 训练速度对比）
 >    - table4_trt_latency.tex & fig6_real_deploy.pdf（基于 results/real_deploy/ 的真机 TRT 延迟与关键关节波形）
 >    若某项 CSV 暂未就绪则打印明确提示并跳过，待数据合入后重跑自动补齐；严禁硬编码或捏造数字。
 > ```
@@ -534,7 +534,7 @@ gh pr create --base rl-project --head rl-project-report \
 
 | 日期 | 王人杰 & 武瑞鑫（`rl-project-joint-bc`） | 林家栋（`rl-project-sim-eval`） | 李承坤 & 王梓鹏（`rl-project-report`） |
 | :--- | :--- | :--- | :--- |
-| **12.4（今天）** | 已发布 `imitate_sonic` 70k Release `v2` 并合入 `scripts/eval/fig3a/` + `results/fig3a/`；将 `rl-project-joint-bc`（`SonicAuxLoss`）PR 合入 `rl-project`；启动 Exp 3 Loss 消融重训与真机日志整理 | 同步最新 `rl-project` + 下载 Release `v2`；按 Fig. 3(a) 协议跑完 **Exp 1（筛选后 LAFAN1 OOD）** 并更新 **Exp 2（筛选后 BONES-SEED + LAFAN1）** | 同步 `rl-project`，基于 `1a560bf` 源码完成 Method 中 `SonicAuxLoss` 公式与 Intro 定稿；更新 `plot_report_figures.py` 对接 Fig. 3(a) 与新 Exp 1–3 |
+| **12.4（今天）** | 已发布 `imitate_sonic` 70k Release `v2`、已合入 `scripts/eval/fig3a/` + `results/fig3a/` + `SonicAuxLoss`（`rl-project-joint-bc`）；在 SenseCore 单张 H100 上启动 Exp 3 Loss 消融重训（同步记录速度指标）并整理真机日志 | 同步最新 `rl-project` + 下载 Release `v2`；按 Fig. 3(a) 协议跑完 **Exp 1（筛选后 LAFAN1 OOD）** 并更新 **Exp 2（筛选后 BONES-SEED + LAFAN1）** | 同步 `rl-project`，基于已合入的 `SonicAuxLoss` 源码完成 Method 公式与 Intro 定稿；更新 `plot_report_figures.py` 对接 Fig. 3(a) 与新 Exp 1–3 |
 | **12.5** | 完成 Exp 3 Loss 消融权重产出与 W&B 曲线/真机汇总 PR 合入；剪辑上传 Demo 视频 | 对 Exp 3 各消融 checkpoint 跑完统一 Fig. 3(a) 评测并 PR 合入 `rl-project`；核对 Section 4 数值 | 拉取全部终版 CSV 一键重绘终版矢量图，完成全篇初稿、运行 Prompt C3 审稿质检与 LaTeX 终编 |
 | **12.6（DDL）** | 合并全部 PR，在 `rl-project` 打交付 Tag `rl-project-final` | 最终复核 | **提交 `report/final_report.pdf` 与所有外部链接** |
 
