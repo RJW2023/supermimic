@@ -15,9 +15,6 @@ from collections import deque
 from hashlib import file_digest
 from pathlib import Path
 
-import numpy as np
-import torch
-
 ARMS = {
   "full": (0.01, 1.0, 1.0),
   "wo_cycle": (0.01, 1.0, 0.0),
@@ -29,14 +26,12 @@ TIMING_NAMES = {
   "WM Learning time": "wm_learning_s",
   "Policy Learning time": "policy_learning_s",
 }
-METRIC_NAMES = (
+AUXILIARY_LOSSES = (
   "g1_recon_loss",
   "g1_smpl_latent_loss",
   "reencoded_smpl_g1_latent_loss",
-  "sonic_aux_loss",
-  "Mean reward",
-  "Mean episode length",
 )
+METRIC_NAMES = (*AUXILIARY_LOSSES, "sonic_aux_loss", "Mean reward", "Mean episode length")
 LOG_INTERVAL = 100
 TASK = "SuperMimic-GenCoord-G1"
 OVERFLOW_DIAGNOSTICS = ("broadphase overflow", "narrowphase overflow", "nefc overflow")
@@ -57,6 +52,12 @@ def write_csv(path: Path, rows: list[dict]) -> None:
 
 
 def parse_log(log: Path, arm: str, steps: int, num_envs: int) -> list[dict]:
+  required_losses = {
+    name for name, weight in zip(AUXILIARY_LOSSES, ARMS[arm], strict=True) if weight > 0
+  }
+  if required_losses:
+    required_losses.add("sonic_aux_loss")
+
   by_index = {}
   for line in log.read_text(encoding="utf-8").splitlines():
     match = re.search(r"Learning iteration (\d+)/\d+", line)
@@ -67,6 +68,7 @@ def parse_log(log: Path, arm: str, steps: int, num_envs: int) -> list[dict]:
       by_index[index] = {}
       continue
     key, separator, value = line.strip().partition(":")
+    key = key.removeprefix("Policy/")
     if by_index and separator and key in (*TIMING_NAMES, *METRIC_NAMES, "Total steps"):
       current = next(reversed(by_index.values()))
       current[key] = float(value.strip().removesuffix("s"))
@@ -82,6 +84,10 @@ def parse_log(log: Path, arm: str, steps: int, num_envs: int) -> list[dict]:
     timing = {field: metrics[key] for key, field in TIMING_NAMES.items()}
     if any(not math.isfinite(value) or value < 0 for value in timing.values()):
       raise ValueError("The native training log contains an invalid timing")
+    if timing["policy_learning_s"] > 0 and (missing := required_losses - metrics.keys()):
+      raise ValueError(
+        f"{log} is missing active losses at log index {index}: {', '.join(sorted(missing))}"
+      )
     values = {key: metrics.get(key) for key in METRIC_NAMES}
     if any(value is not None and not math.isfinite(value) for value in values.values()):
       raise ValueError("The native training log contains a nonfinite loss or reward")
@@ -259,6 +265,9 @@ def run_arm(args, name: str, hardware: str, data: dict) -> tuple[dict, list[dict
 
 
 def main() -> None:
+  import numpy as np
+  import torch
+
   p = argparse.ArgumentParser(description=__doc__)
   p.add_argument("--train-data", required=True, type=Path)
   p.add_argument("--output", required=True, type=Path)
