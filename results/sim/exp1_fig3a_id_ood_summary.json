@@ -1,0 +1,168 @@
+{
+  "protocol": {
+    "control_rate_hz": 50,
+    "first_reference_frame": true,
+    "seed": 0,
+    "foot_friction": 1.0,
+    "maximum_reward_rate": 5.0,
+    "domain_randomization": false
+  },
+  "bones_seed_id": {
+    "source": "team full-corpus results/fig3a",
+    "evaluated_clips": 129484,
+    "source_sha256": {
+      "imitate_sonic_bones_seed_summary.csv": "906a0c17681896b58c590bac920d795382aab93b7e65dcd86955f4486bc508b4",
+      "sonic_public_bones_seed_summary.csv": "b64e445ba0e126e3211e1990b2d526ccb45bf73f4efccde649ec73bc864fc6be"
+    },
+    "results": [
+      {
+        "policy": "imitate-sonic-g1",
+        "checkpoint_step": 20000,
+        "failed_clips": 14,
+        "total_clips": 129484,
+        "played_control_steps": 47234206,
+        "reference_control_steps": 47236406,
+        "mean_normalized_return": 0.9425906043105841,
+        "mean_episode_reward": 34.45630750821986,
+        "frame_weighted_normalized_return": 0.9445131201121314
+      },
+      {
+        "policy": "imitate-sonic-smpl",
+        "checkpoint_step": 20000,
+        "failed_clips": 27,
+        "total_clips": 129484,
+        "played_control_steps": 47232313,
+        "reference_control_steps": 47236406,
+        "mean_normalized_return": 0.9259181632610267,
+        "mean_episode_reward": 33.89460815480396,
+        "frame_weighted_normalized_return": 0.9291158692972189
+      },
+      {
+        "policy": "imitate-sonic-g1",
+        "checkpoint_step": 40000,
+        "failed_clips": 16,
+        "total_clips": 129484,
+        "played_control_steps": 47232510,
+        "reference_control_steps": 47236406,
+        "mean_normalized_return": 0.9481346716332664,
+        "mean_episode_reward": 34.65085690338383,
+        "frame_weighted_normalized_return": 0.9498460901698897
+      },
+      {
+        "policy": "imitate-sonic-smpl",
+        "checkpoint_step": 40000,
+        "failed_clips": 20,
+        "total_clips": 129484,
+        "played_control_steps": 47231975,
+        "reference_control_steps": 47236406,
+        "mean_normalized_return": 0.9313905464569275,
+        "mean_episode_reward": 34.09454624048994,
+        "frame_weighted_normalized_return": 0.9345965536420361
+      },
+      {
+        "policy": "imitate-sonic-g1",
+        "checkpoint_step": 70000,
+        "failed_clips": 5,
+        "total_clips": 129484,
+        "played_control_steps": 47234933,
+        "reference_control_steps": 47236406,
+        "mean_normalized_return": 0.9523229264294465,
+        "mean_episode_reward": 34.80266514308624,
+        "frame_weighted_normalized_return": 0.9540074436203675
+      },
+      {
+        "policy": "imitate-sonic-smpl",
+        "checkpoint_step": 70000,
+        "failed_clips": 8,
+        "total_clips": 129484,
+        "played_control_steps": 47235088,
+        "reference_control_steps": 47236406,
+        "mean_normalized_return": 0.9348964454723993,
+        "mean_episode_reward": 34.20530183302017,
+        "frame_weighted_normalized_return": 0.9376325757185643
+      },
+      {
+        "policy": "sonic-g1",
+        "checkpoint_step": null,
+        "failed_clips": 206,
+        "total_clips": 129484,
+        "played_control_steps": 47197336,
+        "reference_control_steps": 47236406,
+        "mean_normalized_return": 0.8972214670220476,
+        "mean_episode_reward": 32.895855857289234,
+        "frame_weighted_normalized_return": 0.9017381635311627
+      },
+      {
+        "policy": "sonic-smpl",
+        "checkpoint_step": null,
+        "failed_clips": 423,
+        "total_clips": 129484,
+        "played_control_steps": 47152536,
+        "reference_control_steps": 47236406,
+        "mean_normalized_return": 0.877535216222796,
+        "mean_episode_reward": 32.17983337030976,
+        "frame_weighted_normalized_return": 0.8821106212274468
+      }
+    ]
+  },
+  "lafan1_ood": {
+    "protocol": {
+      "control_rate_hz": 50,
+      "first_reference_frame": true,
+      "seed": 0,
+      "foot_friction": 1.0,
+      "maximum_reward_rate": 5.0,
+      "domain_randomization": false
+    },
+    "dataset": "lafan1_ood",
+    "evaluated_clips": 38,
+    "results": [
+      {
+        "policy": "imitate-sonic-g1",
+        "mean_normalized_return": 0.7073750553343156,
+        "mean_episode_reward": 808.7791166508135,
+        "frame_weighted_normalized_return": 0.7310597679515819,
+        "failed_clips": 10,
+        "total_clips": 38,
+        "played_control_steps": 376276,
+        "reference_control_steps": 420398
+      },
+      {
+        "policy": "imitate-sonic-smpl",
+        "mean_normalized_return": 0.5257505495317211,
+        "mean_episode_reward": 601.9977267211392,
+        "frame_weighted_normalized_return": 0.5441489639675566,
+        "failed_clips": 11,
+        "total_clips": 38,
+        "played_control_steps": 356596,
+        "reference_control_steps": 420398
+      },
+      {
+        "policy": "sonic-g1",
+        "mean_normalized_return": 0.6249059429526751,
+        "mean_episode_reward": 720.7312672149075,
+        "frame_weighted_normalized_return": 0.6514728460688796,
+        "failed_clips": 13,
+        "total_clips": 38,
+        "played_control_steps": 364548,
+        "reference_control_steps": 420398
+      },
+      {
+        "policy": "sonic-smpl",
+        "mean_normalized_return": 0.5511004093033055,
+        "mean_episode_reward": 631.7329433020801,
+        "frame_weighted_normalized_return": 0.571026785224455,
+        "failed_clips": 14,
+        "total_clips": 38,
+        "played_control_steps": 355890,
+        "reference_control_steps": 420398
+      }
+    ],
+    "rollout_sha256": {
+      "imitate-sonic-g1.npz": "652189a5224115bd0599ffb93c0a1206843f5a2f9fd11278a43641ea926fe792",
+      "imitate-sonic-smpl.npz": "44c4033fbecb6631a41357c795c6b5418bf8e147b790b31a70a22cd507281f74",
+      "sonic-g1.npz": "18fcda5c057c3e248801a07d3a976cc8d36caf030d60b8936bb151510a4b6afd",
+      "sonic-smpl.npz": "1a7bcd9f5de4ddb9752473d4322ef50a516a92108866b0a8466b92a5a39bd081"
+    }
+  }
+}

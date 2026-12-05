@@ -3,22 +3,21 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass, fields
 import json
-from pathlib import Path
 import sys
 import time
+from dataclasses import dataclass, fields
+from pathlib import Path
 
+import mjlab.tasks  # noqa: F401
 import numpy as np
+import supermimic.tasks  # noqa: F401
 import torch
-
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.managers import TerminationTermCfg
 from mjlab.rl import RslRlVecEnvWrapper
-import mjlab.tasks  # noqa: F401
 from mjlab.tasks.registry import load_env_cfg
 from mjlab.tasks.tracking.mdp import MotionCommand, MotionCommandCfg
-import supermimic.tasks  # noqa: F401
 from supermimic.runners.supermimic_runner import build_actor, build_world_model
 from supermimic.scripts.train import TrainConfig
 from supermimic.scripts.train_utils import setup_device
@@ -105,6 +104,10 @@ def reference_complete(env: ManagerBasedRlEnv) -> torch.Tensor:
 def make_env(args, device):
     cfg = load_env_cfg(TASK_ID, play=True)
     cfg.seed = 0
+    if args.nconmax is not None:
+        cfg.sim.nconmax = args.nconmax
+    if args.njmax is not None:
+        cfg.sim.njmax = args.njmax
     cfg.scene.num_envs = args.num_envs
     cfg.scene.env_spacing = 0.0
     cfg.scene.sensors = ()
@@ -203,10 +206,20 @@ def evaluate(args) -> None:
         "played_steps": np.zeros(len(lengths), np.int32),
         "failed": np.zeros(len(lengths), np.bool_),
     }
+    inputs = {
+        "policy": args.policy,
+        "dataset": str(args.dataset),
+        "checkpoint": str(args.checkpoint or args.sonic_dir),
+        "requested_nconmax": args.nconmax,
+        "requested_njmax": args.njmax,
+    }
     if output.exists():
         with np.load(output) as prior:
             if not np.array_equal(prior["indices"], ids) or not np.array_equal(prior["lengths"], lengths):
                 raise ValueError(f"Existing result uses a different clip selection: {output}")
+            prior_metadata = json.loads(prior["metadata"].item())
+            if any(prior_metadata.get(key) != value for key, value in inputs.items()):
+                raise ValueError(f"Existing result uses a different evaluation configuration: {output}")
             for name in data:
                 data[name][:] = prior[name]
     pending = ids[data["played_steps"][ids] == 0]
@@ -217,10 +230,13 @@ def evaluate(args) -> None:
     env = make_env(args, device)
     command = env.command_manager.get_term("motion")
     metadata = {
-        "policy": args.policy,
-        "dataset": str(args.dataset),
+        **inputs,
         "num_envs": args.num_envs,
-        "checkpoint": str(args.checkpoint or args.sonic_dir),
+        "contact_allocation": {
+            "nconmax": env.cfg.sim.nconmax,
+            "naconmax": env.sim.wp_data.naconmax,
+            "njmax": env.sim.wp_data.njmax,
+        },
         "step_dt": env.step_dt,
         "maximum_reward_rate": sum(max(0.0, term.weight) for term in env.cfg.rewards.values()),
         "seed": env.cfg.seed,
@@ -318,11 +334,15 @@ def main() -> None:
         help=f"SONIC actuator/joint config JSON (default: {DEFAULT_SONIC_CONTROL.name})",
     )
     parser.add_argument("--num-envs", type=int, default=4096)
+    parser.add_argument("--nconmax", type=int, help="Override MuJoCo Warp contact allocation per environment")
+    parser.add_argument("--njmax", type=int, help="Override MuJoCo Warp constraint allocation per environment")
     parser.add_argument("--limit", type=int, help="Optional random subset of clips (seed=0) for quick smoke runs")
     parser.add_argument("--device", default="cuda:0")
     args = parser.parse_args()
     if args.num_envs <= 0 or (args.limit is not None and args.limit <= 0):
         parser.error("The environment count and any clip limit must be positive")
+    if any(value is not None and value <= 0 for value in (args.nconmax, args.njmax)):
+        parser.error("Contact and constraint allocation overrides must be positive")
     if args.policy.startswith("imitate-sonic-") and not args.checkpoint:
         parser.error("--checkpoint is required for imitate-sonic-* policies")
     if args.policy.startswith("sonic-") and not args.sonic_dir:

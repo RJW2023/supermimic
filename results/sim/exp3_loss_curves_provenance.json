@@ -1,0 +1,78 @@
+{
+  "source_run": "exp3-h100-formal-c",
+  "source": "Original console metrics, checked against the AFS training receipts",
+  "training_rows": 400,
+  "updated_loss_values": 891,
+  "blank_values": "Warmup and losses disabled in the training configuration",
+  "original_formal_archive_sha256": "be8e60e73d87f9d75f7c3513a196bf2a48047e0df4d9739872ab3477160b3f67",
+  "original_curves_sha256": "aa660b3ba6c1937e488133c58aafd3337ae97f6f3212811264f08fda6b1cd75b",
+  "readback_archive_sha256": "69822c96e7502ac4f66b7b77c8f10439ed1968291a00fdec47bcee364276b867",
+  "curves_sha256": "9f8e24b7aaf8918a33a453306148996732bc9687a2ad7ad48bf8bd9be100b555",
+  "curves_lf_sha256": "a2e505dbb841845351de9900e2720d1ade5294c5f9a90acc6b702255bccf3623",
+  "arms": {
+    "full": {
+      "actor_sha256": "2ae1d4db6315d5e1b476f8c77429bf614a6b3c1fe1624cb0097b7566754d50b2",
+      "arm": "full",
+      "iterations": 10000,
+      "native_log_bytes": 278556,
+      "native_log_sha256": "a662f69262ea0b164bf2c22bf41fafec886f438ae46d078800c7f84350d7080c",
+      "num_envs": 128,
+      "seed": 0,
+      "captured_console_metrics_sha256": "8720b480f232d2ef4c8bc500262795060b50c0e68f2763604104e3493631df53",
+      "nonempty_loss_values": {
+        "g1_recon_loss": 99,
+        "g1_smpl_latent_loss": 99,
+        "reencoded_smpl_g1_latent_loss": 99,
+        "sonic_aux_loss": 99
+      }
+    },
+    "wo_cycle": {
+      "actor_sha256": "cbc5a0c226d104906108d7af5c0f4181ef634c587f00e6bec8f29d202d889ded",
+      "arm": "wo_cycle",
+      "iterations": 10000,
+      "native_log_bytes": 273991,
+      "native_log_sha256": "cf2b3b4399eccac6048383c8c4f8944c2aaed3c343c198072740aeb36fc37e89",
+      "num_envs": 128,
+      "seed": 0,
+      "captured_console_metrics_sha256": "643cdbaf8407206343258cc6bf0307e8195e2bc48d0d1d461524e8af5899cd84",
+      "nonempty_loss_values": {
+        "g1_recon_loss": 99,
+        "g1_smpl_latent_loss": 99,
+        "reencoded_smpl_g1_latent_loss": 0,
+        "sonic_aux_loss": 99
+      }
+    },
+    "latent_only": {
+      "actor_sha256": "8329fe94236f2db78ddf44780cd01e9a110de0da4aa4846a672c91c821927ea2",
+      "arm": "latent_only",
+      "iterations": 10000,
+      "native_log_bytes": 269553,
+      "native_log_sha256": "f6ddd2ea8dee7a1eb2024a8a4f0094297f6f32447d4cf29f27c1bbbf0c18abca",
+      "num_envs": 128,
+      "seed": 0,
+      "captured_console_metrics_sha256": "363a240c86910592c3062adb7c953b790c803eae6382aea6a85633eeb870a548",
+      "nonempty_loss_values": {
+        "g1_recon_loss": 0,
+        "g1_smpl_latent_loss": 99,
+        "reencoded_smpl_g1_latent_loss": 0,
+        "sonic_aux_loss": 99
+      }
+    },
+    "no_align": {
+      "actor_sha256": "4c0a390a586f7070d4bd2ce8b7c80d16e7b5fe28e43366a4eb907fee0290db80",
+      "arm": "no_align",
+      "iterations": 10000,
+      "native_log_bytes": 259578,
+      "native_log_sha256": "f49602799a8e9a9ec3aacdc7557ee5e0b6a86f6471cf951b2d993907389ad433",
+      "num_envs": 128,
+      "seed": 0,
+      "captured_console_metrics_sha256": "62452bf87bbc6c3a095a844916bf7fe044931687ecdd7a90cfabdbb1f77eddf9",
+      "nonempty_loss_values": {
+        "g1_recon_loss": 0,
+        "g1_smpl_latent_loss": 0,
+        "reencoded_smpl_g1_latent_loss": 0,
+        "sonic_aux_loss": 0
+      }
+    }
+  }
+}
