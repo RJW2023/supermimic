@@ -41,7 +41,7 @@ class TrainConfig:
       runner=SuperMimicRunnerCfg(
         actor_obs="proprio",
         history_length=10,
-        slot_mix={"motion": 0.0, "velocity": 0.0, "smpl": 1.0},
+        slot_mix={"motion": 0.5, "velocity": 0.0, "smpl": 0.5},
       ),
     )
 

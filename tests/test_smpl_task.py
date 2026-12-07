@@ -68,8 +68,39 @@ def test_sonic_replay_uses_named_smpl_clip_and_clamps_lookahead(tmp_path):
     SmplReplayClip.load(tmp_path, "missing")
 
 
-def test_smpl_training_default_builds_one_encoder_and_trains_decoder():
+def test_training_default_builds_joint_encoders_and_trains_decoder():
   cfg = TrainConfig.from_task("SuperMimic-GenCoord-G1").runner
+  assert cfg.slot_mix == {"motion": 0.5, "velocity": 0.0, "smpl": 0.5}
+  cfg.actor_hidden_dims = (16,)
+  wm = SimpleNamespace(
+    representation=GenCoordRepresentation(29, torch.zeros(29)),
+    num_goals=670,
+    num_actions=29,
+  )
+  actor = build_actor(cfg, wm, "cpu").train()
+  assert list(actor.encoders) == ["motion", "velocity", "smpl"]
+  assert actor.slot_ranges(2) == [(0, 1), (1, 1), (1, 2)]
+  assert actor.decoder[0].in_features == 962
+
+  obs = build_actor_obs_td(
+    {
+      "motion": torch.zeros(2, 640),
+      "smpl": torch.zeros(2, SMPL_WRIST_GOAL_DIM),
+    },
+    torch.zeros(2, 10, 93),
+  )
+  actions = actor(obs)
+  assert actions.shape == (2, 29)
+  assert not actor.auxiliary_loss().any()
+  actions.square().mean().backward()
+  assert actor.encoders["motion"][0].weight.grad is not None
+  assert actor.encoders["smpl"][0].weight.grad is not None
+  assert actor.decoder[0].weight.grad is not None
+
+
+def test_smpl_only_slot_mix_builds_one_encoder_and_trains_decoder():
+  cfg = TrainConfig.from_task("SuperMimic-GenCoord-G1").runner
+  cfg.slot_mix = {"motion": 0.0, "velocity": 0.0, "smpl": 1.0}
   cfg.actor_hidden_dims = (16,)
   wm = SimpleNamespace(
     representation=GenCoordRepresentation(29, torch.zeros(29)),
@@ -145,12 +176,9 @@ def test_smpl_goal_noise_bounds_and_eval_determinism():
     num_actions=29,
   )
   eval_actor = build_actor(cfg, wm, "cpu", frames, training=False)
-  g1 = eval_actor.task_specs[0].extract_training_goal(
-    motion, torch.tensor([0]), aux.detach()
-  )
-  g2 = eval_actor.task_specs[0].extract_training_goal(
-    motion, torch.tensor([0]), aux.detach()
-  )
+  smpl_spec = next(spec for spec in eval_actor.task_specs if spec.name == "smpl")
+  g1 = smpl_spec.extract_training_goal(motion, torch.tensor([0]), aux.detach())
+  g2 = smpl_spec.extract_training_goal(motion, torch.tensor([0]), aux.detach())
   torch.testing.assert_close(g1, g2)
   ref_idx = torch.tensor([[0, 1, 2, 3, 3, 3, 3, 3, 3, 3]])
   ref_win = torch.cat(

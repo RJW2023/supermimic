@@ -92,8 +92,9 @@ def main() -> None:
   ):
     runner_cfg = TrainConfig.from_task(task_id).runner
     inferred = load_play_runner_cfg(task_id, checkpoint, actor_state, bundle["dynamics"])
+    runner_cfg.slot_mix = inferred.slot_mix
     runner_cfg.smpl_include_wrist = inferred.smpl_include_wrist
-    print("[INFO] Using the branch SMPL-only training defaults", flush=True)
+    print("[INFO] Using the branch SMPL training defaults", flush=True)
   else:
     runner_cfg = load_play_runner_cfg(
       task_id, checkpoint, actor_state, bundle["dynamics"]
