@@ -71,6 +71,7 @@ def test_sonic_replay_uses_named_smpl_clip_and_clamps_lookahead(tmp_path):
 def test_training_default_builds_joint_encoders_and_trains_decoder():
   cfg = TrainConfig.from_task("SuperMimic-GenCoord-G1").runner
   assert cfg.slot_mix == {"motion": 0.5, "velocity": 0.0, "smpl": 0.5}
+  assert cfg.save_interval == 10_000
   cfg.actor_hidden_dims = (16,)
   wm = SimpleNamespace(
     representation=GenCoordRepresentation(29, torch.zeros(29)),

@@ -83,7 +83,7 @@ ActorCriticCfg = Annotated[
 @dataclass
 class SuperMimicRunnerCfg(BaseRunnerCfg):
   max_iterations: int = 1000000
-  save_interval: int = 20_000
+  save_interval: int = 10_000
   """Number of logged steps between checkpoint snapshots."""
   replay_ratio: int = 16
   latent_dim: int = 32
