@@ -26,7 +26,7 @@ from supermimic.learners.policy_learner import (
   BpttPolicyLearnerCfg,
 )
 from supermimic.learners.wm_learner import WorldModelLearner, WorldModelLearnerCfg
-from supermimic.models import Dynamics, MultiEncoderAE, build_mlp
+from supermimic.models import Dynamics, MultiEncoderAE, SonicAuxLoss, build_mlp
 from supermimic.replay_buffer import FieldSpec, ReplayBuffer
 from supermimic.representations import StateRepresentation, create_representation
 from supermimic.runners.exporter import export_actor_as_onnx
@@ -89,9 +89,23 @@ class SuperMimicRunnerCfg(BaseRunnerCfg):
   latent_dim: int = 32
   actor_hidden_dims: tuple[int, ...] = (2048, 1024, 512, 256)
   critic_hidden_dims: tuple[int, ...] = (256, 128)
-  latent_bc_weight: float = 1e-1
-  """Weight on the latent BC loss pulling non-anchor encoders toward the
-  anchor encoder's latent on the same state. 0 disables."""
+  latent_bc_weight: float = 0.0
+  """Weight on the legacy post-tanh latent BC loss pulling non-anchor encoders
+  toward the stop-grad anchor encoder on the same state. 0 disables."""
+  sonic_g1_recon_weight: float = 0.01
+  """Weight on SONIC's G1 kinematic reconstruction loss (G1ReconLoss) when
+  training multiple encoders. 0 disables."""
+  sonic_g1_smpl_latent_weight: float = 1.0
+  """Weight on SONIC's cross-modal pre-tanh latent alignment loss
+  (G1SmplLatentLoss) when training multiple encoders. 0 disables."""
+  sonic_reencoded_smpl_g1_latent_weight: float = 1.0
+  """Weight on SONIC's SMPL->G1 recon->G1 re-encode cycle consistency loss
+  (ReencodedSmplG1LatentLoss) when training multiple encoders. 0 disables."""
+  sonic_detach_anchor: bool = False
+  """If True, stop-grad the anchor (G1) latent targets in SONIC's latent
+  alignment and cycle losses. Default False matches SONIC release."""
+  kin_decoder_hidden_dims: tuple[int, ...] = (512, 1024, 1024)
+  """Hidden layer widths for SONIC's training-only G1 kinematic decoder."""
   tasks: TasksCfg = field(default_factory=TasksCfg)
   """Per-task hyperparameters."""
   slot_mix: dict[str, float] = field(
@@ -752,8 +766,46 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
       output_dim=1,
     ).to(self.device)
 
+    sonic_aux: SonicAuxLoss | None = None
+    has_sonic_aux_weights = (
+      self.cfg.sonic_g1_recon_weight > 0.0
+      or self.cfg.sonic_g1_smpl_latent_weight > 0.0
+      or self.cfg.sonic_reencoded_smpl_g1_latent_weight > 0.0
+    )
+    if (
+      len(self._active_task_specs) > 1
+      and has_sonic_aux_weights
+      and any(ts.name == actor._anchor for ts in self._active_task_specs)
+    ):
+      anchor_spec = next(ts for ts in actor.task_specs if ts.name == actor._anchor)
+      sonic_aux = SonicAuxLoss(
+        latent_dim=self.cfg.latent_dim,
+        anchor_goal_dim=anchor_spec.goal_dim,
+        kin_hidden_dims=self.cfg.kin_decoder_hidden_dims,
+        g1_recon_weight=self.cfg.sonic_g1_recon_weight,
+        g1_smpl_latent_weight=self.cfg.sonic_g1_smpl_latent_weight,
+        reencoded_smpl_g1_latent_weight=self.cfg.sonic_reencoded_smpl_g1_latent_weight,
+        detach_anchor=self.cfg.sonic_detach_anchor,
+      ).to(self.device)
+      print(
+        "[INFO] SONIC aux losses enabled: "
+        f"g1_recon={self.cfg.sonic_g1_recon_weight}, "
+        f"g1_smpl_latent={self.cfg.sonic_g1_smpl_latent_weight}, "
+        f"reencoded_smpl_g1_latent={self.cfg.sonic_reencoded_smpl_g1_latent_weight}, "
+        f"detach_anchor={self.cfg.sonic_detach_anchor}, "
+        f"kin_hidden_dims={self.cfg.kin_decoder_hidden_dims}"
+      )
+
     # Each rank samples independently but begins with the same policy and world model.
-    for module in (self._dynamics, self._sim_context, actor, critic):
+    modules_to_broadcast: list[nn.Module] = [
+      self._dynamics,
+      self._sim_context,
+      actor,
+      critic,
+    ]
+    if sonic_aux is not None:
+      modules_to_broadcast.append(sonic_aux)
+    for module in modules_to_broadcast:
       broadcast_module(module)
 
     policy_cfg = self.cfg.policy
@@ -779,11 +831,11 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
 
     if isinstance(policy_cfg, ActorCriticPolicyLearnerCfg):
       self.policy_learner = ActorCriticPolicyLearner(
-        actor, critic, self.wm_env, policy_cfg, device=self.device
+        actor, critic, self.wm_env, policy_cfg, device=self.device, sonic_aux=sonic_aux
       )
     else:
       self.policy_learner = BpttPolicyLearner(
-        actor, self.wm_env, policy_cfg, device=self.device
+        actor, self.wm_env, policy_cfg, device=self.device, sonic_aux=sonic_aux
       )
 
   def _build_sim_obs_td(
@@ -950,6 +1002,10 @@ class SuperMimicRunner(BaseRunner[SuperMimicRunnerCfg]):
       if critic is not None:
         torch.save(critic.state_dict(), staging / "critic.pt")
         files.append("critic.pt")
+      sonic_aux = getattr(self.policy_learner, "sonic_aux", None)
+      if sonic_aux is not None and any(True for _ in sonic_aux.parameters()):
+        torch.save(sonic_aux.state_dict(), staging / "sonic_aux.pt")
+        files.append("sonic_aux.pt")
       # Skip ONNX export on huge datasets.
       if (
         self._representation.actor_obs_mode == "proprio"

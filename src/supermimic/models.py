@@ -268,3 +268,139 @@ class MultiEncoderAE(nn.Module):
       if lo == hi:
         continue
       self.goal_normalizers[name].update(obs_td[f"goal_{name}"][lo:hi])
+
+
+class SonicAuxLoss(nn.Module):
+  """SONIC's three auxiliary losses for multi-encoder training.
+
+  1. ``g1_recon`` (``G1ReconLoss``): a training-only kinematic decoder
+     reconstructs the anchor (G1 motion) normalized goal from the tanh-bounded
+     latent across all active slots.
+  2. ``g1_smpl_latent`` (``G1SmplLatentLoss``): MSE aligning each non-anchor
+     encoder's pre-tanh latent with the anchor encoder's pre-tanh latent on
+     the same states.
+  3. ``reencoded_smpl_g1_latent`` (``ReencodedSmplG1LatentLoss``): cycle
+     consistency re-encoding the kinematic decoder's predicted G1 goal on
+     non-anchor slots through the anchor encoder and matching the original
+     anchor pre-tanh latent.
+
+  Kept as a sibling module to ``MultiEncoderAE`` so ``actor.pt`` retains its
+  exact deployment ``state_dict`` layout without training-only kinematic
+  decoder weights.
+  """
+
+  def __init__(
+    self,
+    latent_dim: int,
+    anchor_goal_dim: int,
+    kin_hidden_dims: tuple[int, ...],
+    g1_recon_weight: float = 0.01,
+    g1_smpl_latent_weight: float = 1.0,
+    reencoded_smpl_g1_latent_weight: float = 1.0,
+    detach_anchor: bool = False,
+  ):
+    super().__init__()
+    for name, weight in (
+      ("g1_recon_weight", g1_recon_weight),
+      ("g1_smpl_latent_weight", g1_smpl_latent_weight),
+      ("reencoded_smpl_g1_latent_weight", reencoded_smpl_g1_latent_weight),
+    ):
+      if weight < 0.0:
+        raise ValueError(f"{name} must be non-negative; got {weight}")
+    self.g1_recon_weight = g1_recon_weight
+    self.g1_smpl_latent_weight = g1_smpl_latent_weight
+    self.reencoded_smpl_g1_latent_weight = reencoded_smpl_g1_latent_weight
+    self.detach_anchor = detach_anchor
+    self.kin_decoder: nn.Sequential | None = (
+      build_mlp(latent_dim, kin_hidden_dims, output_dim=anchor_goal_dim)
+      if (g1_recon_weight > 0.0 or reencoded_smpl_g1_latent_weight > 0.0)
+      else None
+    )
+
+  def forward(
+    self, actor: MultiEncoderAE, obs_td: TensorDict
+  ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    need_recon = self.g1_recon_weight > 0.0
+    need_latent = self.g1_smpl_latent_weight > 0.0
+    need_cycle = self.reencoded_smpl_g1_latent_weight > 0.0
+    if not (need_recon or need_latent or need_cycle):
+      return torch.zeros((), device=obs_td.device), {}
+
+    slots = actor.slot_ranges(obs_td.shape[0])
+    anchor = actor._anchor
+    anchor_goal_d = actor.goal_normalizers[anchor](obs_td[f"goal_{anchor}"]).detach()
+    zero = torch.zeros((), device=anchor_goal_d.device, dtype=anchor_goal_d.dtype)
+
+    # Compute pre-tanh anchor latents in one batched pass when bidirectional
+    # alignment (detach_anchor=False) is enabled. When detach_anchor=True, keep
+    # gradients on the anchor's own slot (for g1_recon) and stop-grad paired
+    # anchor targets on non-anchor slots.
+    h_anchor_all = (
+      actor.encoders[anchor](anchor_goal_d) if not self.detach_anchor else None
+    )
+
+    z_slots: list[torch.Tensor] = []
+    non_anchor_h: list[torch.Tensor] = []
+    non_anchor_anchor_h: list[torch.Tensor] = []
+    non_anchor_ranges: list[tuple[int, int]] = []
+
+    for name, (lo, hi) in zip(actor._task_names, slots, strict=True):
+      if lo == hi:
+        continue
+      if name == anchor:
+        h_slot = (
+          h_anchor_all[lo:hi]
+          if h_anchor_all is not None
+          else actor.encoders[anchor](anchor_goal_d[lo:hi])
+        )
+      else:
+        goal_n_d = actor.goal_normalizers[name](obs_td[f"goal_{name}"][lo:hi]).detach()
+        h_slot = actor.encoders[name](goal_n_d)
+        if h_anchor_all is not None:
+          h_anchor_paired = h_anchor_all[lo:hi]
+        else:
+          with torch.no_grad():
+            h_anchor_paired = actor.encoders[anchor](anchor_goal_d[lo:hi])
+        non_anchor_h.append(h_slot)
+        non_anchor_anchor_h.append(h_anchor_paired)
+        non_anchor_ranges.append((lo, hi))
+      if self.kin_decoder is not None:
+        z_slots.append(torch.tanh(h_slot))
+
+    recon_loss = zero
+    recon_goal_n: torch.Tensor | None = None
+    if self.kin_decoder is not None:
+      z_all = torch.cat(z_slots, dim=0)
+      recon_goal_n = self.kin_decoder(z_all)
+      if need_recon:
+        recon_loss = F.mse_loss(recon_goal_n, anchor_goal_d)
+
+    latent_loss = zero
+    cycle_loss = zero
+    if non_anchor_h:
+      h_anchor_non = torch.cat(non_anchor_anchor_h, dim=0)
+      if need_latent:
+        h_non = torch.cat(non_anchor_h, dim=0)
+        latent_loss = F.mse_loss(h_non, h_anchor_non)
+      if need_cycle:
+        assert recon_goal_n is not None
+        recon_non = torch.cat(
+          [recon_goal_n[lo:hi] for lo, hi in non_anchor_ranges], dim=0
+        )
+        h_reenc = actor.encoders[anchor](recon_non)
+        cycle_loss = F.mse_loss(h_reenc, h_anchor_non)
+
+    total = (
+      self.g1_recon_weight * recon_loss
+      + self.g1_smpl_latent_weight * latent_loss
+      + self.reencoded_smpl_g1_latent_weight * cycle_loss
+    )
+    stats: dict[str, torch.Tensor] = {}
+    if need_recon:
+      stats["g1_recon_loss"] = recon_loss.detach()
+    if need_latent:
+      stats["g1_smpl_latent_loss"] = latent_loss.detach()
+    if need_cycle:
+      stats["reencoded_smpl_g1_latent_loss"] = cycle_loss.detach()
+    stats["sonic_aux_loss"] = total.detach()
+    return total, stats
