@@ -20,9 +20,11 @@ from supermimic.runners.supermimic_runner import (
 from supermimic.scripts.pico_recording import PicoTrajectoryRecorder
 from supermimic.tasks.env_cfgs import (
   DEX3_DECIMATION,
+  DEX3_NCONMAX,
   DEX3_NJMAX,
   DEX3_PHYSICS_DT,
   RUBBER_DECIMATION,
+  RUBBER_NCONMAX,
   RUBBER_NJMAX,
   RUBBER_PHYSICS_DT,
   SONIC_MASS_DR_RANGE,
@@ -129,7 +131,9 @@ def test_gencoord_env_cfg_defaults_to_dex3_and_infers_checkpoint_hand_model():
   assert dex3_cfg.sim.mujoco.timestep == DEX3_PHYSICS_DT == 0.0025
   assert dex3_cfg.decimation == DEX3_DECIMATION == 8
   assert pytest.approx(dex3_cfg.sim.mujoco.timestep * dex3_cfg.decimation) == 0.02
-  assert dex3_cfg.sim.njmax == DEX3_NJMAX == 400
+  assert dex3_cfg.sim.nconmax == DEX3_NCONMAX == 64
+  assert dex3_cfg.sim.njmax == DEX3_NJMAX == 512
+  assert all(s.name != "self_collision" for s in dex3_cfg.scene.sensors)
   assert SONIC_MASS_DR_RANGE == (0.8, 1.5)
   assert dex3_cfg.events["body_mass"].params["ranges"] == (0.8, 1.5)
 
@@ -153,10 +157,11 @@ def test_gencoord_env_cfg_defaults_to_dex3_and_infers_checkpoint_hand_model():
     DEX3_WRIST_YAW_MASS
   )
 
-  # Switching to legacy rubber restores original 5ms/dec=4/njmax=250 & hip_pitch scale.
+  # Switching to legacy rubber restores original 5ms/dec=4/nconmax=35/njmax=250 & hip_pitch scale.
   configure_g1_hand_model(dex3_cfg, "rubber")
   assert dex3_cfg.sim.mujoco.timestep == RUBBER_PHYSICS_DT == 0.005
   assert dex3_cfg.decimation == RUBBER_DECIMATION == 4
+  assert dex3_cfg.sim.nconmax == RUBBER_NCONMAX == 35
   assert dex3_cfg.sim.njmax == RUBBER_NJMAX == 250
   assert dex3_cfg.actions["joint_pos"].scale[".*_hip_pitch_joint"] == pytest.approx(
     orig_hp_scale

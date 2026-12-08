@@ -185,13 +185,20 @@ G1_TORSO_COM_X_RANGE = (-0.04, 0.06)
 # MuJoCo Warp's ``implicitfast`` integrator drops d(qfrc_bias)/d(qvel); with
 # heavier Dex3-1 hands (0.781 kg, 4x inertia) downstream of the light 0.085 kg
 # wrist_roll_link, fast arm swings destabilize at dt=5 ms. Using 2.5 ms x 8
-# preserves the exact 50 Hz control rate while eliminating Coriolis blow-ups,
-# and raising njmax to 400 avoids constraint overflows from the 4-capsule hands.
+# preserves the exact 50 Hz control rate while eliminating Coriolis blow-ups.
+# Dex3-1 also adds 6 hand collision capsules (+40% candidate collision pairs
+# over rubber hands: 707 vs 506); raising both nconmax (35 -> 64) and njmax
+# (250 -> 512, raising sparse njmax_nnz from 9229 -> 11805) prevents
+# BROADPHASE/NARROWPHASE/NEFC/NJMAX_NNZ overflows during contact-heavy squat,
+# bend, and fall states (and avoids mujoco_warp 3.16's stale-rownnz sparse
+# constraint bug on NEFC/NJMAX_NNZ overflow).
 DEX3_PHYSICS_DT = 0.0025
 DEX3_DECIMATION = 8
-DEX3_NJMAX = 400
+DEX3_NCONMAX = 64
+DEX3_NJMAX = 512
 RUBBER_PHYSICS_DT = 0.005
 RUBBER_DECIMATION = 4
+RUBBER_NCONMAX = 35
 RUBBER_NJMAX = 250
 
 
@@ -299,13 +306,15 @@ def configure_g1_hand_model(
     _align_hip_pitch_pd(cfg)
     cfg.sim.mujoco.timestep = DEX3_PHYSICS_DT
     cfg.decimation = DEX3_DECIMATION
-    cfg.sim.njmax = max(cfg.sim.njmax, DEX3_NJMAX)
+    cfg.sim.nconmax = max(cfg.sim.nconmax or 0, DEX3_NCONMAX)
+    cfg.sim.njmax = max(cfg.sim.njmax or 0, DEX3_NJMAX)
   else:
     joint_pos_action = cfg.actions.get("joint_pos")
     if isinstance(joint_pos_action, JointPositionActionCfg):
       joint_pos_action.scale = dict(G1_ACTION_SCALE)
     cfg.sim.mujoco.timestep = RUBBER_PHYSICS_DT
     cfg.decimation = RUBBER_DECIMATION
+    cfg.sim.nconmax = RUBBER_NCONMAX
     cfg.sim.njmax = RUBBER_NJMAX
 
 
@@ -360,6 +369,12 @@ def gencoord_env_cfg(
   )
 
   cfg.rewards.pop("self_collisions", None)
+  # The self_collision ContactSensor is unused once its reward is removed;
+  # dropping it avoids running per-substep _contact_match/_contact_sort kernels
+  # and eliminates CONTACT_MATCH overflows (>64) on crumpled Dex3 poses.
+  cfg.scene.sensors = tuple(
+    sensor for sensor in cfg.scene.sensors if sensor.name != "self_collision"
+  )
   cfg.rewards["joint_limit"].weight = -2.0
   # cfg.rewards.pop("motion_global_root_pos", None)
   # cfg.rewards.pop("motion_global_root_ori", None)
