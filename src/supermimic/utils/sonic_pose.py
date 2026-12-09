@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -189,22 +190,38 @@ class SonicPoseWindow:
     return self._frames if len(self._frames) == NUM_GOAL_FRAMES else None
 
 
+def split_zmq_endpoints(endpoint: str | Sequence[str]) -> tuple[str, ...]:
+  """Parse a single ZMQ endpoint, comma-separated endpoints, or sequence of endpoints."""
+  raw = endpoint.split(",") if isinstance(endpoint, str) else endpoint
+  endpoints: list[str] = []
+  for item in raw:
+    for part in str(item).split(","):
+      cleaned = part.strip()
+      if cleaned and cleaned not in endpoints:
+        endpoints.append(cleaned)
+  if not endpoints:
+    raise ValueError("At least one non-empty ZMQ endpoint is required")
+  return tuple(endpoints)
+
+
 class SonicPoseStream:
   """Give the policy the latest contiguous goal window without blocking sim."""
 
   def __init__(
     self,
-    endpoint: str,
+    endpoint: str | Sequence[str],
     stale_after: float = 0.25,
     *,
     include_wrist: bool = False,
   ):
+    endpoints = split_zmq_endpoints(endpoint)
     self._socket = zmq.Context.instance().socket(zmq.SUB)
     self._socket.setsockopt(zmq.SUBSCRIBE, _TOPIC)
     self._socket.setsockopt(zmq.CONFLATE, 1)
     self._socket.setsockopt(zmq.MAXMSGSIZE, 1024 * 1024)
     try:
-      self._socket.connect(endpoint)
+      for ep in endpoints:
+        self._socket.connect(ep)
     except zmq.ZMQError:
       self.close()
       raise

@@ -828,6 +828,7 @@ def _run_loop(
   real_init_confirmed = sim is not None
   real_init_prompted = False
   real_init_wait_for_off = False
+  pico_connected_logged = False
   start_queued = False
   waiting_for_ground = False
   record_revision = None
@@ -853,6 +854,15 @@ def _run_loop(
           f"Revo2 trigger bridge exited ({revo2.exit_code()}); stopping robot controller"
         )
       control = receiver.poll(allow_buffered_pose=sim is not None)
+      if (
+        sim is None
+        and not pico_connected_logged
+        and getattr(receiver, "connected", False)
+      ):
+        pico_connected_logged = True
+        print("[G1] PICO publisher connected.", flush=True)
+        if diag_logger is not None:
+          diag_logger.record_event("pico_connected")
       trigger_diag = trigger_tracker.update(control) if diag_logger is not None else None
       if real_init_confirmed and control.stop_requested:
         if sim is not None and mode == PicoMode.POSE:
@@ -1358,10 +1368,17 @@ def main() -> None:
         f"model: {policy.hand_model}; smpl_wrist: {policy.smpl_include_wrist}",
         flush=True,
       )
+      if replay is None:
+        print(
+          f"[G1] PICO endpoint: {cfg.pico_endpoint}; feedback bind: {cfg.feedback_bind}",
+          flush=True,
+        )
       log_dir = cfg.diag_log_dir or default_real_log_dir()
       metadata = {
         "target": cfg.target,
         "interface": cfg.interface,
+        "pico_endpoint": cfg.pico_endpoint if replay is None else None,
+        "feedback_bind": cfg.feedback_bind,
         "hand_type": hand_type,
         "hand_model": policy.hand_model,
         "smpl_include_wrist": policy.smpl_include_wrist,

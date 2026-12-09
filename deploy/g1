@@ -118,10 +118,13 @@ case "${1:-}" in
       fi
     done
 
-    # Default to onboard G1 PICO over loopback (127.0.0.1) to eliminate the
-    # second Wi-Fi hop; pass --remote-pico [IP] or set PICO_HOST for local PC.
+    # By default, subscribe to both onboard loopback (127.0.0.1) and the wired
+    # workstation publisher (192.168.123.222) and publish feedback on 0.0.0.0 so
+    # both onboard `deploy/g1 pico` and split-host workstation `deploy/g1 pico`
+    # work out of the box. Explicit --remote-pico or PICO_HOST pins a single IP.
     if [[ "$remote_pico" -eq 1 ]]; then
       streamer_ip=${PICO_HOST:-${remote_pico_ip:-192.168.123.222}}
+      pico_endpoints="tcp://$streamer_ip:5556"
       if [[ -n "${G1_HOST:-}" ]]; then
         robot_ip="$G1_HOST"
       elif [[ "$streamer_ip" == 192.168.123.* ]]; then
@@ -131,6 +134,7 @@ case "${1:-}" in
       fi
     elif [[ -n "${PICO_HOST:-}" ]]; then
       streamer_ip="$PICO_HOST"
+      pico_endpoints="tcp://$streamer_ip:5556"
       if [[ -n "${G1_HOST:-}" ]]; then
         robot_ip="$G1_HOST"
       elif [[ "$streamer_ip" == "127.0.0.1" ]]; then
@@ -141,8 +145,8 @@ case "${1:-}" in
         robot_ip="0.0.0.0"
       fi
     else
-      streamer_ip="127.0.0.1"
-      robot_ip=${G1_HOST:-127.0.0.1}
+      pico_endpoints="tcp://127.0.0.1:5556,tcp://192.168.123.222:5556"
+      robot_ip=${G1_HOST:-0.0.0.0}
     fi
 
     ckpt_args=()
@@ -151,7 +155,7 @@ case "${1:-}" in
     fi
     endpoint_args=()
     if [[ "$has_pico_endpoint" -eq 0 ]]; then
-      endpoint_args+=(--pico-endpoint "tcp://$streamer_ip:5556")
+      endpoint_args+=(--pico-endpoint "$pico_endpoints")
     fi
     if [[ "$has_feedback_bind" -eq 0 ]]; then
       endpoint_args+=(--feedback-bind "tcp://$robot_ip:5557")

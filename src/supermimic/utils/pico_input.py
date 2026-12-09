@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -21,6 +22,7 @@ from supermimic.utils.sonic_pose import (
   SonicPoseStream,
   SonicPoseWindow,
   decode_sonic_pose,
+  split_zmq_endpoints,
 )
 
 
@@ -41,12 +43,14 @@ class PicoControl:
 class PicoReceiver:
   def __init__(
     self,
-    endpoint: str,
+    endpoint: str | Sequence[str],
     *,
     accept_sonic_pose: bool = False,
     subscribe_triggers: bool = False,
     include_wrist: bool = False,
   ) -> None:
+    endpoints = split_zmq_endpoints(endpoint)
+    self._endpoints = endpoints
     self._window = SonicPoseWindow(PICO_TIMEOUT, include_wrist=include_wrist)
     self._sonic_stream: SonicPoseStream | None = None
     self._trigger_socket: zmq.Socket | None = None
@@ -60,20 +64,27 @@ class PicoReceiver:
     self._socket.setsockopt(zmq.CONFLATE, 1)
     self._socket.setsockopt(zmq.MAXMSGSIZE, 1024 * 1024)
     try:
-      self._socket.connect(endpoint)
+      for ep in endpoints:
+        self._socket.connect(ep)
       if accept_sonic_pose:
         # With CONFLATE, subscribing to two topics on one socket can lose a filter.
-        self._sonic_stream = SonicPoseStream(endpoint, include_wrist=include_wrist)
+        self._sonic_stream = SonicPoseStream(endpoints, include_wrist=include_wrist)
       if subscribe_triggers:
         trigger_sock = zmq.Context.instance().socket(zmq.SUB)
         trigger_sock.setsockopt(zmq.SUBSCRIBE, HAND_TRIGGER_TOPIC)
         trigger_sock.setsockopt(zmq.CONFLATE, 1)
         trigger_sock.setsockopt(zmq.MAXMSGSIZE, 65536)
-        trigger_sock.connect(endpoint)
+        for ep in endpoints:
+          trigger_sock.connect(ep)
         self._trigger_socket = trigger_sock
     except zmq.ZMQError:
       self.close()
       raise
+
+  @property
+  def connected(self) -> bool:
+    """True once at least one valid managed PICO heartbeat has been received."""
+    return self._message is not None
 
   def close(self) -> None:
     self._socket.close(linger=0)

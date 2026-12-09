@@ -354,17 +354,25 @@ def test_deploy_g1_script_supports_onboard_and_remote_pico_modes(tmp_path):
     # Last stdout line is the stubbed python argv JSON.
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
-  # 1) Onboard G1 defaults: control & pico talk over loopback 127.0.0.1, pico is headless.
+  # 1) Default `control` listens on both onboard loopback and wired workstation PICO
+  #    and binds feedback on 0.0.0.0 so both onboard and split-host `deploy/g1 pico` work.
   expected_default_ckpt = str(
     fake_root
     / "checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000"
   )
-  ctrl_onboard = invoke(["control", "--hand-type", "revo2"], {"G1_ONBOARD": "1"})
-  assert "--pico-endpoint" in ctrl_onboard
-  assert ctrl_onboard[ctrl_onboard.index("--pico-endpoint") + 1] == "tcp://127.0.0.1:5556"
-  assert ctrl_onboard[ctrl_onboard.index("--feedback-bind") + 1] == "tcp://127.0.0.1:5557"
-  assert ctrl_onboard[ctrl_onboard.index("--smpl-checkpoint") + 1] == expected_default_ckpt
-  assert "--hand-type" in ctrl_onboard and "revo2" in ctrl_onboard
+  ctrl_default = invoke(["control", "--hand-type", "revo2"], {"G1_ONBOARD": "1"})
+  assert "--pico-endpoint" in ctrl_default
+  assert (
+    ctrl_default[ctrl_default.index("--pico-endpoint") + 1]
+    == "tcp://127.0.0.1:5556,tcp://192.168.123.222:5556"
+  )
+  assert ctrl_default[ctrl_default.index("--feedback-bind") + 1] == "tcp://0.0.0.0:5557"
+  assert ctrl_default[ctrl_default.index("--smpl-checkpoint") + 1] == expected_default_ckpt
+  assert "--hand-type" in ctrl_default and "revo2" in ctrl_default
+
+  ctrl_loopback_only = invoke(["control"], {"G1_ONBOARD": "1", "PICO_HOST": "127.0.0.1"})
+  assert ctrl_loopback_only[ctrl_loopback_only.index("--pico-endpoint") + 1] == "tcp://127.0.0.1:5556"
+  assert ctrl_loopback_only[ctrl_loopback_only.index("--feedback-bind") + 1] == "tcp://127.0.0.1:5557"
 
   replay_smpl = invoke(["replay", "dancing_routine_1_003__A082_M"], {"G1_ONBOARD": "1"})
   assert replay_smpl[replay_smpl.index("--encoder") + 1] == "smpl"
@@ -396,6 +404,62 @@ def test_deploy_g1_script_supports_onboard_and_remote_pico_modes(tmp_path):
 
   pico_local_headless = invoke(["pico"], {"G1_ONBOARD": "0"})
   assert "--no-preview" in pico_local_headless
+
+
+def test_pico_receiver_connects_to_multiple_comma_separated_endpoints():
+  zmq = pytest.importorskip("zmq")
+  import time
+  from supermimic.utils.pico_input import PicoReceiver
+  from supermimic.utils.pico_protocol import build_hand_trigger_message
+
+  ctx = zmq.Context.instance()
+  pub = ctx.socket(zmq.PUB)
+  port = pub.bind_to_random_port("tcp://127.0.0.1")
+  live_ep = f"tcp://127.0.0.1:{port}"
+  # Unbound endpoint simulates the inactive host (e.g. onboard vs workstation).
+  unused_ep = f"tcp://127.0.0.1:{port + 1 if port < 65534 else port - 1}"
+  session = uuid4().bytes
+  try:
+    with closing(
+      PicoReceiver(f"{unused_ep},{live_ep}", subscribe_triggers=True)
+    ) as receiver:
+      assert not receiver.connected
+      deadline = time.monotonic() + 2.0
+      # 1) Send OFF heartbeat until PicoReceiver observes the session.
+      while time.monotonic() < deadline and not receiver.connected:
+        pub.send(PicoMessage(session, 0, PicoMode.OFF).pack())
+        receiver.poll()
+        time.sleep(0.01)
+      assert receiver.connected
+
+      # 2) Transition to PLANNER + send hand trigger; verify both arrive.
+      control = None
+      deadline = time.monotonic() + 2.0
+      while time.monotonic() < deadline:
+        pub.send(PicoMessage(session, 1, PicoMode.PLANNER).pack())
+        pub.send(build_hand_trigger_message(0.8, 0.2))
+        control = receiver.poll()
+        if control.mode == PicoMode.PLANNER and control.triggers is not None:
+          break
+        time.sleep(0.01)
+      assert control is not None and control.mode == PicoMode.PLANNER
+      assert control.triggers is not None
+      assert control.triggers[0] == pytest.approx(0.8, abs=1e-5)
+      assert control.triggers[1] == pytest.approx(0.2, abs=1e-5)
+
+      # 3) Stop chord arrives cleanly too.
+      stopped = False
+      deadline = time.monotonic() + 2.0
+      while time.monotonic() < deadline:
+        pub.send(PicoMessage(session, 2, PicoMode.OFF, stop_requested=True).pack())
+        control = receiver.poll()
+        if control.stop_requested:
+          stopped = True
+          break
+        time.sleep(0.01)
+      assert stopped
+  finally:
+    pub.close(linger=0)
 
 
 def test_planner_ignores_live_hand_targets_from_pose_packets():
