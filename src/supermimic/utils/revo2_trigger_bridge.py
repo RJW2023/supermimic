@@ -33,6 +33,7 @@ from typing import Any
 from supermimic.utils.pico_protocol import (
   HAND_TRIGGER_HEADER_SIZE,
   HAND_TRIGGER_TOPIC,
+  split_zmq_endpoints,
 )
 
 HEADER_SIZE = HAND_TRIGGER_HEADER_SIZE
@@ -408,6 +409,7 @@ async def run_bridge(
     raise RuntimeError("pyzmq is required for the Revo2 trigger bridge") from error
 
   endpoint = args.zmq_endpoint or f"tcp://{args.zmq_host}:{args.zmq_port}"
+  endpoints = split_zmq_endpoints(endpoint)
   controller = Revo2HandController(
     sdk=load_sdk() if sdk is None else sdk,
     left_port=args.left_port,
@@ -424,7 +426,8 @@ async def run_bridge(
   socket.setsockopt(zmq.RCVHWM, 5)
   for topic in TOPICS:
     socket.setsockopt(zmq.SUBSCRIBE, topic)
-  socket.connect(endpoint)
+  for ep in endpoints:
+    socket.connect(ep)
 
   managed_stop = stop_event is None
   if stop_event is None:
@@ -442,7 +445,7 @@ async def run_bridge(
     if args.ready_file:
       Path(args.ready_file).touch()
     print(
-      f"[Revo2] Listening for PICO triggers at {endpoint}; "
+      f"[Revo2] Listening for PICO triggers at {', '.join(endpoints)}; "
       f"timeout={args.timeout:.3f}s",
       flush=True,
     )

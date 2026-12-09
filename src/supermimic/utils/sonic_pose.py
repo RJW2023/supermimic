@@ -19,6 +19,7 @@ from supermimic.tasks.smpl import (
   SMPL_WRIST_FRAME_DIM,
   SMPL_WRIST_ISAACLAB_INDICES,
 )
+from supermimic.utils.pico_protocol import split_zmq_endpoints
 
 _TOPIC = b"pose"
 _HEADER_SIZE = 1280
@@ -188,20 +189,6 @@ class SonicPoseWindow:
         self.last_frame = int(indices[-1])
         self._last_update = now
     return self._frames if len(self._frames) == NUM_GOAL_FRAMES else None
-
-
-def split_zmq_endpoints(endpoint: str | Sequence[str]) -> tuple[str, ...]:
-  """Parse a single ZMQ endpoint, comma-separated endpoints, or sequence of endpoints."""
-  raw = endpoint.split(",") if isinstance(endpoint, str) else endpoint
-  endpoints: list[str] = []
-  for item in raw:
-    for part in str(item).split(","):
-      cleaned = part.strip()
-      if cleaned and cleaned not in endpoints:
-        endpoints.append(cleaned)
-  if not endpoints:
-    raise ValueError("At least one non-empty ZMQ endpoint is required")
-  return tuple(endpoints)
 
 
 class SonicPoseStream:

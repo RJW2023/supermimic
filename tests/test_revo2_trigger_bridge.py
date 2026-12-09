@@ -233,6 +233,60 @@ def test_run_bridge_live_zmq_triggers_timeout_open_and_shutdown(tmp_path):
       pub_ctx.term()
 
   asyncio.run(scenario())
+
+
+def test_run_bridge_connects_to_comma_separated_endpoints(tmp_path):
+  zmq = pytest.importorskip("zmq")
+
+  with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+    probe.bind(("127.0.0.1", 0))
+    port = probe.getsockname()[1]
+
+  live_ep = f"tcp://127.0.0.1:{port}"
+  unused_ep = f"tcp://127.0.0.1:{port + 1 if port < 65534 else port - 1}"
+  ready_file = tmp_path / "ready"
+  sdk = FakeSdk()
+
+  async def scenario():
+    pub_ctx = zmq.Context()
+    pub = pub_ctx.socket(zmq.PUB)
+    pub.setsockopt(zmq.LINGER, 0)
+    pub.bind(live_ep)
+    stop_event = asyncio.Event()
+    args = parse_args(
+      [
+        "--zmq-endpoint",
+        f"{unused_ep},{live_ep}",
+        "--left-port",
+        "left-port",
+        "--right-port",
+        "right-port",
+        "--timeout",
+        "0.2",
+        "--ready-file",
+        str(ready_file),
+      ]
+    )
+    task = asyncio.create_task(run_bridge(args, sdk=sdk, stop_event=stop_event))
+    try:
+      for _ in range(50):
+        if ready_file.exists():
+          break
+        await asyncio.sleep(0.02)
+      assert ready_file.exists()
+
+      for _ in range(10):
+        pub.send(build_hand_trigger_message(0.0, 0.9))
+        await asyncio.sleep(0.02)
+      assert sdk.clients[0].commands[-1][1] == [0] * 6
+      assert sdk.clients[1].commands[-1][1] == [1000] * 6
+    finally:
+      stop_event.set()
+      await task
+      pub.close(linger=0)
+      pub_ctx.term()
+
+  asyncio.run(scenario())
   assert not ready_file.exists()
   assert sdk.closed_clients == sdk.clients
 

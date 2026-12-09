@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import struct
+from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
 
@@ -25,6 +26,20 @@ _HAND_TRIGGER_HEADER = json.dumps(
   },
   separators=(",", ":"),
 ).encode("utf-8").ljust(HAND_TRIGGER_HEADER_SIZE, b"\x00")
+
+
+def split_zmq_endpoints(endpoint: str | Sequence[str]) -> tuple[str, ...]:
+  """Parse a single ZMQ endpoint, comma-separated endpoints, or sequence of endpoints."""
+  raw = endpoint.split(",") if isinstance(endpoint, str) else endpoint
+  endpoints: list[str] = []
+  for item in raw:
+    for part in str(item).split(","):
+      cleaned = part.strip()
+      if cleaned and cleaned not in endpoints:
+        endpoints.append(cleaned)
+  if not endpoints:
+    raise ValueError("At least one non-empty ZMQ endpoint is required")
+  return tuple(endpoints)
 
 
 def build_hand_trigger_message(left_trigger: float, right_trigger: float) -> bytes:
