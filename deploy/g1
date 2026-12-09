@@ -71,11 +71,7 @@ run_replay() {
       pass_args+=("$arg")
     fi
   done
-  if [[ "$encoder" == "g1" ]]; then
-    default_ckpt="$root/checkpoints/acp-official-g1/logs/SuperMimic-GenCoord-G1/2026-11-27_19-49-36/step_60000"
-  else
-    default_ckpt="$root/checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-12-02_02-00-25/step_60000"
-  fi
+  default_ckpt="$root/checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000"
   ckpt_args=()
   if [[ "$has_checkpoint" -eq 0 ]]; then
     ckpt_args=(--checkpoint "$default_ckpt")
@@ -91,7 +87,7 @@ case "${1:-}" in
   control)
     shift
     resolve_real_env
-    default_ckpt="$root/checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-12-02_02-00-25/step_60000"
+    default_ckpt="$root/checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000"
     has_checkpoint=0
     has_pico_endpoint=0
     has_feedback_bind=0

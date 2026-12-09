@@ -126,13 +126,12 @@ packed motion dataset. SMPL replay uses the paired `smpl_frames.npy`.
 ```bash
 task=SuperMimic-GenCoord-G1
 dataset=datasets/bones-seed-cci-smoke
-g1=checkpoints/acp-official-g1/logs/$task/2026-11-20_14-47-20
-smpl=checkpoints/acp-smpl-only/logs/$task/2026-11-20_14-48-20
+ckpt=checkpoints/acp-joint/logs/$task/2026-12-08_01-31-42/step_80000
 
 uv run --no-sync -m supermimic.scripts.play "$task" \
-  --checkpoint-dir "$g1" --motion-file "$dataset" --initial-task motion
+  --checkpoint-dir "$ckpt" --motion-file "$dataset" --initial-task motion
 uv run --no-sync -m supermimic.scripts.play "$task" \
-  --checkpoint-dir "$smpl" --motion-file "$dataset" --initial-task smpl
+  --checkpoint-dir "$ckpt" --motion-file "$dataset" --initial-task smpl
 ```
 
 Use **Motion Clip** in the Viser viewer to play a clip from its first frame.
@@ -170,10 +169,10 @@ Start the controller once the MuJoCo window opens.
 
 ```bash
 sonic="$HOME/reprod/SONIC/GR00T-WholeBodyControl"
-smpl=checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-20_14-48-20
+ckpt=checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000
 
 uv run --no-sync -m supermimic.scripts.deploy_pico \
-  --sonic-root "$sonic" --smpl-checkpoint "$smpl"
+  --sonic-root "$sonic" --smpl-checkpoint "$ckpt"
 ```
 
 #### Terminal 3 — PICO publisher
@@ -229,7 +228,7 @@ SuperMimic checkout.
 
 ```bash
 uv run --no-sync -m supermimic.scripts.play SuperMimic-GenCoord-G1 \
-  --checkpoint-dir checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-20_14-48-20 \
+  --checkpoint-dir checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000 \
   --motion-file datasets/bones-seed-cci-smoke --pico-endpoint tcp://127.0.0.1:5556
 ```
 
@@ -246,10 +245,10 @@ Start **Terminal 1** as above. Then run the SuperMimic controller in
 
 ```bash
 sonic="$HOME/reprod/SONIC/GR00T-WholeBodyControl"
-smpl=checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-20_14-48-20
+ckpt=checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000
 
 uv run --no-sync -m supermimic.scripts.deploy_pico \
-  --sonic-root "$sonic" --smpl-checkpoint "$smpl" \
+  --sonic-root "$sonic" --smpl-checkpoint "$ckpt" \
   --motion-file datasets/bones-seed-cci-smoke --clip dancing_routine_1_003__A082_M
 ```
 
@@ -275,11 +274,11 @@ Replay either reference with its corresponding checkpoint. Open the desktop
 window with `--viewer native` and select a named clip with `--clip`.
 
 ```bash
-g1=checkpoints/acp-official-g1/logs/SuperMimic-GenCoord-G1/2026-11-20_14-47-20
+ckpt=checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000
 uv run --no-sync -m supermimic.scripts.play_acp_smpl --viewer native \
-  --checkpoint-dir "$smpl" --motion-file recordings/pico-session
+  --checkpoint-dir "$ckpt" --motion-file recordings/pico-session
 uv run --no-sync -m supermimic.scripts.play_acp_smpl --viewer native --encoder g1 \
-  --checkpoint-dir "$g1" --motion-file recordings/pico-session
+  --checkpoint-dir "$ckpt" --motion-file recordings/pico-session
 ```
 
 ### Physical Unitree G1
@@ -334,9 +333,10 @@ Run directly on the G1 over SSH (no PICO host required):
 ~/supermimic/deploy/g1 replay-g1 dancing_routine_1_003__A082_M
 ```
 
-The SMPL encoder uses the `2026-11-27_19-49-34/step_60000` checkpoint.
-The G1 motion encoder uses `2026-11-27_19-49-36/step_60000`. Use
-`--checkpoint <dir>` to choose another checkpoint.
+Both `replay` (SMPL encoder) and `replay-g1` (G1 motion encoder) as well as
+`control` default to the joint Dex3 checkpoint
+`checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000`.
+Use `--checkpoint <dir>` to choose another checkpoint.
 
 Pass `--motion-file <dir>` to use another packed dataset or `--dex3` for
 equipped hands. Wait for `LowState ready`, ensure the G1 is safely supported on

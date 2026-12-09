@@ -20,6 +20,7 @@ from mjlab.utils.torch import configure_torch_backends
 
 import supermimic.tasks  # noqa: F401
 from supermimic.runners.run_config import (
+  DEFAULT_DEPLOY_CHECKPOINT,
   check_representation_matches,
   infer_play_runner_cfg,
   load_play_runner_cfg,
@@ -107,8 +108,8 @@ class _PicoMotionCommandCfg(MotionCommandCfg):
 
 
 def play(task_id: str, cfg: PlayConfig) -> None:
-  if (cfg.wandb_path is None) == (cfg.checkpoint_dir is None):
-    raise ValueError("Specify one of --checkpoint-dir and --wandb-path")
+  if cfg.wandb_path is not None and cfg.checkpoint_dir is not None:
+    raise ValueError("Specify only one of --checkpoint-dir and --wandb-path")
   if cfg.pico_endpoint and cfg.initial_task not in (None, "smpl"):
     raise ValueError("--pico-endpoint requires the SMPL encoder")
   if cfg.record_dir is not None and not cfg.pico_endpoint:
@@ -134,7 +135,7 @@ def play(task_id: str, cfg: PlayConfig) -> None:
   env_cfg.observations["actor"].enable_corruption = not cci_pico
 
   run = None
-  if cfg.checkpoint_dir is None:
+  if cfg.wandb_path is not None:
     import wandb
 
     print(f"[INFO] Connecting to WandB run: {cfg.wandb_path}")
@@ -142,7 +143,7 @@ def play(task_id: str, cfg: PlayConfig) -> None:
     runner_cfg = load_runner_cfg(run.config)
     model_dir = download_model_dir(run)
   else:
-    model_dir = cfg.checkpoint_dir.expanduser()
+    model_dir = (cfg.checkpoint_dir or DEFAULT_DEPLOY_CHECKPOINT).expanduser()
     print(f"[INFO] Using local checkpoint: {model_dir}")
 
   bundle = torch.load(

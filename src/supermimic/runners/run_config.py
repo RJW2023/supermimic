@@ -13,6 +13,13 @@ import torch
 from supermimic.runners.supermimic_runner import SuperMimicRunnerCfg
 from supermimic.tasks.smpl import SMPL_GOAL_DIM, SMPL_WRIST_GOAL_DIM
 
+DEFAULT_DEPLOY_CHECKPOINT_REL = Path(
+  "checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000"
+)
+DEFAULT_DEPLOY_CHECKPOINT = (
+  Path(__file__).resolve().parents[3] / DEFAULT_DEPLOY_CHECKPOINT_REL
+)
+
 
 def _infer_smpl_include_wrist(
   actor: dict[str, torch.Tensor], default: bool = False

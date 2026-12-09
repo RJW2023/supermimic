@@ -355,11 +355,24 @@ def test_deploy_g1_script_supports_onboard_and_remote_pico_modes(tmp_path):
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
   # 1) Onboard G1 defaults: control & pico talk over loopback 127.0.0.1, pico is headless.
+  expected_default_ckpt = str(
+    fake_root
+    / "checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000"
+  )
   ctrl_onboard = invoke(["control", "--hand-type", "revo2"], {"G1_ONBOARD": "1"})
   assert "--pico-endpoint" in ctrl_onboard
   assert ctrl_onboard[ctrl_onboard.index("--pico-endpoint") + 1] == "tcp://127.0.0.1:5556"
   assert ctrl_onboard[ctrl_onboard.index("--feedback-bind") + 1] == "tcp://127.0.0.1:5557"
+  assert ctrl_onboard[ctrl_onboard.index("--smpl-checkpoint") + 1] == expected_default_ckpt
   assert "--hand-type" in ctrl_onboard and "revo2" in ctrl_onboard
+
+  replay_smpl = invoke(["replay", "dancing_routine_1_003__A082_M"], {"G1_ONBOARD": "1"})
+  assert replay_smpl[replay_smpl.index("--encoder") + 1] == "smpl"
+  assert replay_smpl[replay_smpl.index("--checkpoint") + 1] == expected_default_ckpt
+
+  replay_g1 = invoke(["replay-g1", "dancing_routine_1_003__A082_M"], {"G1_ONBOARD": "1"})
+  assert replay_g1[replay_g1.index("--encoder") + 1] == "g1"
+  assert replay_g1[replay_g1.index("--checkpoint") + 1] == expected_default_ckpt
 
   pico_onboard = invoke(["pico"], {"G1_ONBOARD": "1", "DISPLAY": ":0"})
   assert pico_onboard[pico_onboard.index("--bind") + 1] == "tcp://127.0.0.1:5556"

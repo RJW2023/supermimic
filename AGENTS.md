@@ -21,10 +21,11 @@
 
 ### 本地 Checkpoints 与测试数据集
 
-- **G1 `motion` encoder 最新权重**：
-  `checkpoints/acp-official-g1/logs/SuperMimic-GenCoord-G1/2026-11-20_14-47-20`
-- **SMPL `smpl` encoder 最新权重**：
-  `checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-20_14-48-20`
+- **默认仿真与真机部署双编码器权重（`acp-joint` Dex3 + 840D SMPL / 640D G1 motion）**：
+  `checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000`
+- **历史单编码器对照权重**：
+  - G1 `motion`：`checkpoints/acp-official-g1/logs/SuperMimic-GenCoord-G1/2026-11-20_14-47-20`
+  - SMPL `smpl`：`checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-20_14-48-20`
 - **本地打包测试数据集**：
   `datasets/bones-seed-cci-smoke`（91 条配对 G1 + SMPL 轨迹、35,823 帧、50 Hz；首条为 `ab_bicycle_002__A361`，常用验证片段为 `body_check_001__A361` 和 `dancing_routine_1_003__A082_M`）。
 
@@ -101,19 +102,19 @@
 # 单元测试
 uv run --no-sync pytest -q
 
-# 1) Viser 数据集回放（CCI 对齐设置，支持 Motion Clip 在线切换）
+# 1) Viser 数据集回放（CCI 对齐设置，支持 Motion Clip 在线切换；默认使用 acp-joint step_80000）
 uv run --no-sync -m supermimic.scripts.play_acp_smpl --viewer viser \
-  --checkpoint-dir checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-20_14-48-20 \
+  --checkpoint-dir checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000 \
   --motion-file datasets/bones-seed-cci-smoke --port 8080
 
 # 2) SONIC MuJoCo 三终端 PICO 遥操
 # 终端 1 (SONIC MuJoCo)
 cd "$HOME/reprod/SONIC/GR00T-WholeBodyControl" && \
   PYTHONPATH="$HOME/supermimic/src" .venv_teleop/bin/python -u -m supermimic.utils.sonic_pose_sim
-# 终端 2 (SuperMimic 控制器)
+# 终端 2 (SuperMimic 控制器；默认使用 acp-joint step_80000)
 uv run --no-sync -m supermimic.scripts.deploy_pico \
   --sonic-root "$HOME/reprod/SONIC/GR00T-WholeBodyControl" \
-  --smpl-checkpoint checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-20_14-48-20
+  --smpl-checkpoint checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000
 # 终端 3 (PICO 发布与 SMPL 预览)
 PYTHONPATH="$PWD/src" "$HOME/reprod/SONIC/GR00T-WholeBodyControl/.venv_teleop/bin/python" -u \
   -m supermimic.scripts.pico_publisher --sonic-root "$HOME/reprod/SONIC/GR00T-WholeBodyControl"
@@ -121,7 +122,7 @@ PYTHONPATH="$PWD/src" "$HOME/reprod/SONIC/GR00T-WholeBodyControl/.venv_teleop/bi
 # 3) SONIC MuJoCo 数据集轨迹播放（配合终端 1）
 uv run --no-sync -m supermimic.scripts.deploy_pico \
   --sonic-root "$HOME/reprod/SONIC/GR00T-WholeBodyControl" \
-  --smpl-checkpoint checkpoints/acp-smpl-only/logs/SuperMimic-GenCoord-G1/2026-11-20_14-48-20 \
+  --smpl-checkpoint checkpoints/acp-joint/logs/SuperMimic-GenCoord-G1/2026-12-08_01-31-42/step_80000 \
   --motion-file datasets/bones-seed-cci-smoke --clip dancing_routine_1_003__A082_M
 
 # 4) 真机双机部署（仅在安全支撑到位且用户明确操作时运行）

@@ -25,6 +25,7 @@ import numpy as np
 import torch
 import zmq
 
+from supermimic.runners.run_config import DEFAULT_DEPLOY_CHECKPOINT
 from supermimic.scripts.pico_recording import PicoTrajectoryRecorder
 from supermimic.tasks.smpl import SMPL_FRAME_DIM, SMPL_WRIST_FRAME_DIM
 from supermimic.utils import g1_dds_bridge
@@ -1078,7 +1079,7 @@ def _build_parser() -> argparse.ArgumentParser:
     "--checkpoint",
     dest="smpl_checkpoint",
     type=Path,
-    required=True,
+    default=DEFAULT_DEPLOY_CHECKPOINT,
   )
   parser.add_argument(
     "--encoder",

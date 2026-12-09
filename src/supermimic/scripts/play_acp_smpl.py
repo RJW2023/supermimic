@@ -15,6 +15,7 @@ from mjlab.tasks.tracking.mdp import MotionCommandCfg
 
 import supermimic.tasks  # noqa: F401
 from supermimic.runners.run_config import (
+  DEFAULT_DEPLOY_CHECKPOINT,
   check_representation_matches,
   load_play_runner_cfg,
 )
@@ -46,7 +47,9 @@ def _action_noise_std(value: str) -> float:
 
 def main() -> None:
   parser = argparse.ArgumentParser(description=__doc__)
-  parser.add_argument("--checkpoint-dir", required=True, type=Path)
+  parser.add_argument(
+    "--checkpoint-dir", default=DEFAULT_DEPLOY_CHECKPOINT, type=Path
+  )
   parser.add_argument(
     "--motion-file",
     required=True,
